@@ -36,6 +36,10 @@ internal static partial class Checks {
         }
     }
     static void CoreTests(){
+        var panel=Program.Html();
+        var uses=System.Text.RegularExpressions.Regex.Matches(panel,"""<use\b[^>]*\bhref="#([\w-]+)"\s*""");
+        Assert(uses.Count>0&&uses.All(x=>panel.Contains(" id=\""+x.Groups[1].Value+"\"")),
+            "面板引用的每个图标都有定义");
         var q=new Line();long now=10000;
         Assert(Options.RoomNumber("https://live.bilibili.com/67890?share=1")=="67890" &&
                Options.RoomNumber("https://live.bilibili.com.evil/9")==null && Options.RoomNumber("0")==null,"房间链接与非法输入");
@@ -52,21 +56,20 @@ internal static partial class Checks {
         var first=q.Begin(now);
         Assert(first!=null&&first.Text=="测试甲"&&q.Begin(now)==null,"模拟送出第一首，禁止并发");
         q.Finish(first,pad,new(Delivery.Sent,"mock",a),now);
-        Assert(q.Begin(now+50000)==null&&q.Count==2,"当前未换曲，不能提前插入第二首");
+        var second=q.Begin(now+50000);
+        Assert(second?.Text=="测试乙"&&q.Count==2,"当前未换曲，直接按顺序追加第二首");
+        q.Finish(second,pad,new(Delivery.Sent,"mock",b),now+50000);
         q.Observe(new(true,false,a,0,100,""),now+60000);
         Assert(q.Sent!=null && q.Begin(now+63000)==null,"暂停不是播完");
         q.Observe(new(true,true,a,0,100,""),now+64000);
-        var second=q.Begin(now+68000);
-        Assert(q.Playing?.From=="小光"&&second?.Text=="测试乙","模拟 KA 换曲回执，按原顺序交接");
-        q.Finish(second,a,new(Delivery.Sent,"mock",b),now+68000);
+        Assert(q.Playing?.From=="小光"&&q.Sent?.Song==b,"模拟 KA 换曲回执，按原顺序交接");
         q.Observe(new(true,true,b,0,120,""),now+165000);
         Assert(q.Played==2&&q.Count==0&&q.Playing?.From=="小月","模拟两首连续确认，队列归零");
         q.Chat("23","小青","#点歌 测试丙","9",now+190000);
         q.Chat("24","小白","取消点歌","9",now+191000);
         Assert(q.Count==1,"不同用户不可撤回他人请求");
         q.Chat("23","小青","取消点歌","9",now+192000);
-        Assert(q.Count==0,"本人可撤销未提交点歌");
-        q.Add("host","主播","测试丁",now);
+        Assert(q.Count==1,"已移除撤歌指令");
         var unknown=q.Begin(now+200000);
         q.Finish(unknown,b,new(Delivery.Unknown,"模拟未知"),now+202000);
         Assert(!q.Auto&&q.Count==0&&q.Held.Count==1&&q.Unsafe,"模拟提交结果不明时停送并保留订单待核对");
@@ -171,11 +174,27 @@ internal static partial class Checks {
                         await using var f=File.Create(img+".png");await web.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
                         Write("UI    "+img+" "+await web.ExecuteScriptAsync("[innerWidth,innerHeight,document.body.scrollWidth,document.body.scrollHeight]"));
                     }
+                    async Task ClickClose(string id,string label){
+                        var result=await web.ExecuteScriptAsync($$"""
+                        (()=>{
+                          const dialog=document.getElementById('{{id}}');
+                          const button=dialog.querySelector('button[aria-label^="关闭"]');
+                          const icon=button?.querySelector('svg use');
+                          if(!dialog.open||!icon||button.disabled)return false;
+                          const box=icon.getBoundingClientRect(),style=getComputedStyle(icon);
+                          if(box.width<8||box.height<8||style.stroke==='none'||!icon.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
+                          if(!button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)))return false;
+                          button.click();
+                          return !dialog.open;
+                        })()
+                        """);
+                        Assert(result=="true",label+"右上角叉号可见，点击后关闭");
+                    }
                     await web.ExecuteScriptAsync("frame.skipIntro=false;show();");
                     await Shot("desk-welcome");
                     Assert(await web.ExecuteScriptAsync("$('welcome').open&&$('welcome').textContent.includes('KA Music')")=="true","打开后显示使用方法和播放器限制");
                     Assert(await web.ExecuteScriptAsync("$('welcome').textContent.includes('点歌 歌名')&&$('welcome').textContent.includes('按点歌顺序播放')")=="true","启动说明写清点歌格式和播放顺序");
-                    Assert(await web.ExecuteScriptAsync("$('guide').textContent.includes('歌名｜歌手')&&$('guide').textContent.includes('第一首')&&$('guide').textContent.includes('取消点歌')")=="true","说明区写清指定歌手、选歌和撤回方法");
+                    Assert(await web.ExecuteScriptAsync("$('guide').textContent.includes('歌名｜歌手')&&$('guide').textContent.includes('第一首')&&!$('guide').textContent.includes('取消点歌')")=="true","说明区写清指定歌手、自动选歌方法");
                     Assert(await web.ExecuteScriptAsync("$('resume').textContent==='继续排歌'&&$('pAutoStart').parentElement.textContent.includes('自动开始统计')")=="true","排歌和单场统计按钮与说明一致");
                     Assert(Line.StateLabel("重复跳过")=="重复点歌，已跳过"&&Line.StateLabel("备用让位")=="优先播观众点的歌"&&Line.StateLabel("已播放")=="已播放","旧记录显示中文说明，原状态不变");
                     await web.ExecuteScriptAsync("$('gotIt').click();show()");
@@ -190,7 +209,7 @@ internal static partial class Checks {
                     frame.logs=[{time:'12:31:06',message:'示例听众 点了 窗边的雨',kind:'song'},{time:'12:30:51',message:'下一首：夜空中的星 · 试听',kind:'song'},{time:'12:30:33',message:'已连接模拟直播间',kind:'info'}];
                     frame.auto=true;frame.scope='123456';frame.room.real=frame.scope;frame.room.lastText='12:31:06';frame.room.pulse='12:31:07';
                     frame.review=[{id:7,text:'河畔 · 试音',from:'示例听众',risk:false,reason:'没找到能播的版本'}];
-                    frame.items=['夜空中的星 · 试听','窗边的雨','山海之间','很长很长很长很长很长很长的点歌标题和歌手名字'].map((text,i)=>({id:i+1,text,from:'模拟观众 '+i,state:i===0?'等候换曲':'待送',at:'12:31'}));
+                    frame.items=['夜空中的星 · 试听','窗边的雨','山海之间','很长很长很长很长很长很长的点歌标题和歌手名字'].map((text,i)=>({id:i+1,order:'mock-'+i,text,from:'模拟观众 '+i,state:i===0?'等候换曲':'待送',at:'12:31'}));
                     show();
                     """);
                     await web.ExecuteScriptAsync("$('nextbtn').click()");
@@ -198,8 +217,8 @@ internal static partial class Checks {
                     Assert(skips==1&&await web.ExecuteScriptAsync("!$('confirm').open")=="true","点击切歌直接发送一次 next，无确认框（仅模拟接收）");
                     Assert(await web.ExecuteScriptAsync("""
                         (()=>{frame.busy=12;show();$('nextbtn').click();const blocked=$('nextbtn').disabled;
-                         frame.busy=0;show();$('clear').click();const safe=$('confirm').open;$('confirm').close();return blocked&&safe;})()
-                        """)=="true"&&skips==1,"搜索中不能切歌，清空待播仍要确认");
+                         frame.busy=0;show();return blocked&&document.querySelectorAll('#queueRows .deletePending:enabled').length===4&&!$('clear')&&!document.querySelector('#queueRows .omit,#queueRows .up');})()
+                        """)=="true"&&skips==1,"搜索中不能切歌，待播每行都有删除按钮，没有置顶或清空入口");
                     Assert(bridge,"手动点歌提交到测试接收器");
                     await web.ExecuteScriptAsync("$('output').click()");
                     await Shot("desk-widget");
@@ -207,10 +226,15 @@ internal static partial class Checks {
                         "编辑器可使用示例预览，不需要连接直播间");
                     await CheckProgressPreview(web);
                     await CheckNoticePreview(web,Shot);
-                    await web.ExecuteScriptAsync("$('wContent').click();document.querySelector('[data-w=names]').click();show()");
+                    await web.ExecuteScriptAsync("$('wContent').click();document.querySelector('[data-w=names]').click();$('wDemo').click();show()");
                     await Shot("desk-widget-content");
-                    Assert(await web.ExecuteScriptAsync("!document.querySelector('[data-w=names]').checked&&$('widgetView').shadowRoot.getElementById('response').hidden")=="true",
-                        "状态推送不覆盖挂件草稿，关闭昵称时隐藏反馈");
+                    Assert(await web.ExecuteScriptAsync("!document.querySelector('[data-w=names]').checked&&$('widgetView').shadowRoot.getElementById('response').textContent.includes('云朵点歌成功')")=="true",
+                        "状态推送不覆盖草稿，隐藏队列昵称后仍能看到带名字的成功提示");
+                    await web.ExecuteScriptAsync("frame.show.resultFeedback='小明点歌失败：队列已满';show();$('wReal').click()");
+                    await Shot("desk-widget-failure");
+                    Assert(await web.ExecuteScriptAsync("$('widgetView').shadowRoot.getElementById('response').textContent==='小明点歌失败：队列已满'")=="true",
+                        "当前队列预览显示点歌人和失败原因");
+                    await web.ExecuteScriptAsync("delete frame.show.resultFeedback;show()");
                     await web.ExecuteScriptAsync("""
                     $('wIdle').click();const emptyLabel=document.querySelector('[data-w=emptyText]');
                     emptyLabel.value='欢迎点播 · <示例>';emptyLabel.dispatchEvent(new Event('input',{bubbles:true}));
@@ -220,7 +244,7 @@ internal static partial class Checks {
                     await web.ExecuteScriptAsync("document.querySelector('[data-w=hideIdle]').click()");
                     Assert(await web.ExecuteScriptAsync("!$('wHidden').hidden&&$('widgetView').shadowRoot.querySelector('article').hidden")=="true",
                         "空闲隐藏在本地预览和直播画面一致");
-                    await web.ExecuteScriptAsync("$('wCancel').click()");
+                    await ClickClose("obs","直播挂件");
                     w.Width=744;w.Height=635;await Shot("desk-small");
                     await web.ExecuteScriptAsync("""
                       frame.items.shift();frame.auto=true;frame.banner='';
@@ -243,8 +267,9 @@ internal static partial class Checks {
                     await Shot("desk-rules");
                     await web.ExecuteScriptAsync("page('basic')");
                     await Shot("desk-basic");
+                    await ClickClose("rules","点歌规则");
                     await web.ExecuteScriptAsync("""
-                        document.getElementById('rules').close();frame.room.testing=false;frame.unsafe=false;frame.banner='';
+                        frame.room.testing=false;frame.unsafe=false;frame.banner='';
                         frame.advanced={gated:true,autoStart:true,autoSettle:true,settleOnLeave:false,learnGifts:true,trackTotals:true,events:'模拟 · 等待本房事件',catalogCount:0,replies:false,
                         stats:{since:'本次示例',accepted:6,started:3,dropped:1,fallback:1,host:0,gifts:8,
                         people:[{name:'示例听众',accepted:4,started:2,dropped:1},{name:'模拟观众',accepted:2,started:1,dropped:0}],tracks:[]}};
@@ -278,16 +303,8 @@ internal static partial class Checks {
                         imported({scope:frame.scope,kind:'importPreview',preview:{lines:['示例乙 歌手乙','示例甲 歌手甲'],ignored:0,partial:false}});
                     """);
                     await Shot("desk-import");
-                    await web.ExecuteScriptAsync("""
-                        $('listImport').close();$('plus').close();
-                        showChoices({scope:frame.scope,id:2,text:'模拟曲目',token:'fixture',rows:[
-                          {index:0,song:{title:'模拟曲目',artist:'示例歌手',seconds:201},album:'同名专辑',exact:true,error:''},
-                          {index:1,song:{title:'模拟曲目（现场版）',artist:'示例歌手',seconds:225},album:'现场录音',exact:false,error:''},
-                          {index:2,song:{title:'模拟曲目（伴奏）',artist:'示例歌手',seconds:200},album:'特别版',exact:false,error:'KA 返回的歌曲信息不可用'}]});
-                    """);
-                    await Shot("desk-versions");
-                    Assert(await web.ExecuteScriptAsync("document.querySelectorAll('#choiceRows button:disabled').length===1")=="true","预检未通过的候选不允许选择");
-                    await web.ExecuteScriptAsync("$('versions').close();$('plus').showModal();");
+                    Assert(await web.ExecuteScriptAsync("!$('versions')&&!$('pickVersion')")=="true","没有手动选版入口");
+                    await web.ExecuteScriptAsync("$('listImport').close();$('plus').close();$('plus').showModal();");
                     await web.ExecuteScriptAsync("proPage('totals')");
                     await Shot("desk-stats");
                     Assert(await web.ExecuteScriptAsync("document.querySelectorAll('#ranking tr').length===2&&document.getElementById('metrics').children.length===6")=="true","进阶统计计数及观众排名渲染");
@@ -297,11 +314,12 @@ internal static partial class Checks {
                     await web.ExecuteScriptAsync("proPage('captions')");
                     await Shot("desk-lrc-small");
                     Assert(await web.ExecuteScriptAsync("document.getElementById('plus').scrollWidth<=document.getElementById('plus').clientWidth&&document.getElementById('savePlus').getBoundingClientRect().bottom<=innerHeight")=="true","小窗口滚动歌词设置可保存，无横向溢出");
-                    await web.ExecuteScriptAsync("$('plus').close();$('output').click();$('wThemes').children[2].click();$('wContent').click()");
+                    await ClickClose("plus","进阶设置（小窗口）");
+                    await web.ExecuteScriptAsync("$('output').click();$('wThemes').children[2].click();$('wContent').click()");
                     await Shot("desk-widget-small");
                     Assert(await web.ExecuteScriptAsync("['wLook','wContent','wNote'].every(k=>{$(k).click();return $('obs').scrollWidth<=$('obs').clientWidth&&$('wControls').scrollWidth<=$('wControls').clientWidth&&$('wApply').getBoundingClientRect().bottom<=innerHeight;})")=="true",
                         "小窗可见预览和保存按钮，外观与显示内容均无横向溢出");
-                    await web.ExecuteScriptAsync("$('wCancel').click()");
+                    await ClickClose("obs","直播挂件（小窗口）");
                     using var output=new Output();
                     if(output.Start()){
                         output.Publish("""{"title":"模拟","count":0,"items":[]}""");

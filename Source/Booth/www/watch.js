@@ -23,7 +23,7 @@
     if(initial||!live||row.matches('.history-item,.is-history,[data-history="true"]'))return;
     count++;
     if(text.startsWith("【回】"))return;
-    if(!(window.__kaAlias&&text.startsWith(window.__kaAlias))&&!/^(?:[!！#＃]?点歌|取消点歌|撤回点歌|查歌|我的点歌|查询点歌|暂停收歌|恢复收歌|暂停送歌|移除|置顶|下一首|切歌)/.test(text)||text.length>560)return;
+    if(!(window.__kaAlias&&text.startsWith(window.__kaAlias))&&!/^(?:[!！#＃]?点歌|查歌|我的点歌|查询点歌|暂停收歌|恢复收歌|暂停送歌|下一首|切歌)/.test(text)||text.length>560)return;
     const uid=row.dataset.uid||row.querySelector('.user-name[data-uid],.username[data-uid],[data-uname][data-uid]')?.getAttribute('data-uid')||'';
     const name=row.dataset.uname||row.querySelector('[data-uname]')?.getAttribute('data-uname')||row.querySelector('.user-name,.username')?.textContent||'匿名观众';
     tell('song',{uid,name:name.slice(0,32),text,id});

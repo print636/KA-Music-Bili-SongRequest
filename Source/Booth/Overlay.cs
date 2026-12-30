@@ -34,7 +34,7 @@ internal sealed record WidgetStyle(
             HintText=notice,EmptyText=Label(EmptyText,32)
         };
     }
-    public string PublicState(Options rules,Media media,string from,string feedback,Caption? lyric,int count,IEnumerable<WidgetRow> items,bool receiving=true){
+    public string PublicState(Options rules,Media media,string from,string feedback,Caption? lyric,int count,IEnumerable<WidgetRow> items,bool receiving=true,string resultFeedback=""){
         // Redact before serializing: hiding a name only in CSS would still expose it via /state.
         var song=media.Song;
         return JsonSerializer.Serialize(new{
@@ -42,7 +42,7 @@ internal sealed record WidgetStyle(
             accepting=Hint&&HintText.Contains("{收歌状态}")?(bool?)receiving:null,
             lyric,alias=Hint?rules.Alias:"",title=song?.Title??"",media.Playing,
             current=song==null?null:new{song.Title,artist=Artist?song.Artist:""},
-            from=Names?from:"",feedback=Names&&rules.Feedback?feedback:"",
+            from=Names?from:"",feedback=rules.Feedback?(Names?feedback:resultFeedback):"",
             media.Position,media.Total,count,
             items=items.Take(Rows).Select(x=>new{id=Numbers?x.Id:0,x.Text,from=Names?x.From:""})
         },Program.Json);

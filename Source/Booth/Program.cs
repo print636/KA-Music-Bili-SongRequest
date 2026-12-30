@@ -134,6 +134,7 @@ internal sealed partial class Desk:Window {
     Options defaults=new();
     string[] keys=[];
     bool panelReady,overlay,running,remoteActive;
+    int removing;
     (string Scope,WidgetStyle Style,string Alias,bool Feedback)? published;
     volatile bool closed;
     CancellationTokenSource permit=new();
@@ -219,7 +220,7 @@ internal sealed partial class Desk:Window {
     }
     bool SwitchRoom(string key){
         if(key==q.Scope)return true;
-        if(q.Busy!=0||q.Sent!=null||q.Unsafe||remoteActive||!Persist(true)){
+        if(removing!=0||q.Busy!=0||q.Sent!=null||q.Unsafe||remoteActive||!Persist(true)){
             Notice("暂时不能换房，请检查 KA 的下一首和队列保存状态");return false;
         }
         Auto(false);
@@ -227,7 +228,7 @@ internal sealed partial class Desk:Window {
             var incoming=shelf.Load(key,defaults with{Room=key=="local"?"":key});
             q.EndFromSignal("切换直播间",true);if(!Persist(true))return false;
             shelf.Select(key);
-            q=incoming;offlineAt=0;RecoverRun(q);choices=null;playlistFile="";BindExtra();keys=shelf.Keys().Append(key).Distinct().ToArray();saved=-1;
+            q=incoming;offlineAt=0;RecoverRun(q);playlistFile="";BindExtra();keys=shelf.Keys().Append(key).Distinct().ToArray();saved=-1;
             room.AutoReconnect=q.Rules.Reconnect;room.SetAlias(q.Rules.Alias);
             q.Log("已打开"+(key=="local"?"本地":key)+"队列");
             Push();return true;
@@ -243,7 +244,7 @@ internal sealed partial class Desk:Window {
             switch(action){
                 case StaffAction.Stop:startWhenConnected=false;Auto(false);break;
                 case StaffAction.Skip:
-                    if(Program.IsCheck||remoteActive||Clock-lastSkip<10000||!Persist())return;
+                    if(Program.IsCheck||removing!=0||remoteActive||Clock-lastSkip<10000||!Persist())return;
                     remoteActive=true;lastSkip=Clock;
                     try{if(!await KaPlayer.Transport(true))q.Log("房管请求切歌，但 KA 没有响应","warn");}
                     finally{remoteActive=false;}
@@ -262,15 +263,16 @@ internal sealed partial class Desk:Window {
     }
     void Push(){
         if(closed)return;
-        q.ArchiveInterrupted();Persist();
+        Persist();
         var t=q.Now;var sent=q.Sent;
         var items=q.Visible.Select(x=>new{x.Id,Text=x.Display,x.From,at=x.At.ToString("HH:mm"),state=q.LockedId==x.Id?"提交中":q.Busy==x.Id?"搜索中":x.AwaitingPriority?"待查重":"待送",ready=x.Ready&&!x.AwaitingPriority}).ToList();
-        if(sent!=null)items.Insert(0,new{sent.Item.Id,Text=sent.Song.Title+" · "+sent.Song.Artist,sent.Item.From,at=sent.Item.At.ToString("HH:mm"),state="等候换曲",ready=true});
+        foreach(var slot in q.Queued.Reverse())items.Insert(0,new{slot.Item.Id,Text=slot.Song.Title+" · "+slot.Song.Artist,slot.Item.From,at=slot.Item.At.ToString("HH:mm"),state=slot==sent?"等候换曲":"已排好",ready=true});
         string from=t.Song==null?"":q.Playing?.From??"";
         // Schedule the remaining time, not another full five seconds on each playback update.
         feedbackEnd.Stop();
-        var remaining=q.ResponseUntil-Clock;
-        string feedback=remaining>0?q.Response:"";
+        long tick=Clock;
+        var remaining=q.ResponseUntil-tick;
+        string feedback=q.WidgetFeedback(tick),resultFeedback=q.WidgetFeedback(tick,false);
         if(feedback.Length>0){
             feedbackEnd.Interval=TimeSpan.FromMilliseconds(remaining);
             feedbackEnd.Start();
@@ -280,8 +282,8 @@ internal sealed partial class Desk:Window {
         if(overlay){
             var layout=(q.Scope,widget,q.Rules.Alias,q.Rules.Feedback);
             var data=widget.PublicState(q.Rules,t,from,feedback,lyric,items.Count,
-                items.Take(widget.Rows).Select(x=>new WidgetRow(x.Id,q.Auto&&!x.ready?x.state=="待送"?"等待搜歌":x.state=="待查重"?"正在检查是否重复…":x.state=="提交中"?"正在加到 KA…":x.state+"…":x.Text,x.From)),q.Receiving);
-            string visibleFeedback=widget.Names&&q.Rules.Feedback?feedback:"";
+                items.Take(widget.Rows).Select(x=>new WidgetRow(x.Id,q.Auto&&x.ready&&x.state=="待送"?"等 KA 加歌":q.Auto&&!x.ready?x.state=="待送"?"等待搜歌":x.state=="待查重"?"正在检查是否重复…":x.state=="提交中"?"正在加到 KA…":x.state+"…":x.Text,x.From)),q.Receiving,resultFeedback);
+            string visibleFeedback=q.Rules.Feedback?(widget.Names?feedback:resultFeedback):"";
             output.Publish(data,published!=layout,visibleFeedback!=publishedFeedback);
             publishedFeedback=visibleFeedback;
             published=layout;
@@ -290,19 +292,50 @@ internal sealed partial class Desk:Window {
         string BanLabel(int id)=>q.TicketById(id) is Ticket order?q.BanText(order):"";
         var history=q.History.Select(x=>new{x.Item.Id,x.Item.Text,x.Item.From,ban=BanLabel(x.Item.Id),uid=Line.UidOf(x.Item),State=Line.StateLabel(x.State),x.Why,song=x.Song?.Title,at=x.At.ToString("MM-dd HH:mm:ss")});
         // UIDs are visible to the local operator only, never embedded in the overlay.
-        var localItems=items.Select(x=>new{x.Id,x.Text,x.From,x.at,x.state,x.ready,ban=BanLabel(x.Id),uid=q.TicketById(x.Id) is Ticket item?Line.UidOf(item):""});
-        var state=new{show=new{lyric,from,feedback},widget,advanced=ExtraState(),media=t,items=localItems,history,logs=q.Logs.Take(30),q.Auto,q.Receiving,q.Rules,q.Played,q.Busy,q.Checking,
+        var localItems=items.Select(x=>new{x.Id,x.Text,x.From,x.at,x.state,x.ready,order=q.TicketById(x.Id)?.Order,removing,ban=BanLabel(x.Id),uid=q.TicketById(x.Id) is Ticket item?Line.UidOf(item):""});
+        var state=new{show=new{lyric,from,feedback,resultFeedback},widget,advanced=ExtraState(),media=t,items=localItems,history,logs=q.Logs.Take(30),q.Auto,q.Receiving,q.Rules,q.Played,q.Busy,q.Checking,
             q.Scope,keys,q.Unsafe,banner=diskError!=""?diskError:q.Banner!=""?q.Banner:room.SignalWarning,retry=q.RetryIn(Clock),diskError,
             room=new{room.Id,room.Real,room.Received,room.Status,room.Online,room.Fresh,room.Info,room.LastText,room.Pulse,room.Reconnects,
              room.TestPhrase,room.TestResult,room.TestSeconds,room.Testing,room.RetrySeconds},
             skipIntro,obs=overlay?Output.WidgetUrl:"",applied=output.Applied,notice=currentNotice,noticeId};
         view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(state,Program.Json));
     }
+    async Task DeletePending(int id,Guid order){
+        if(removing!=0||remoteActive){Notice("请等上一次操作完成");return;}
+        if(id<=0||order==Guid.Empty||q.LockedId==id){Notice("正在加歌，请稍后再试");return;}
+        if(!Persist(true)){Notice("队列没能保存，暂时不能删除");return;}
+        if(q.RemoveLocal(id,order)){
+            Notice(Persist(true)?"已删除":"已删除，队列保存失败");return;
+        }
+        var slot=q.Queued.FirstOrDefault(x=>x.Item.Id==id&&x.Item.Order==order);
+        if(slot==null){Notice("这首歌已不在待播列表");return;}
+        if(slot.Entry==Guid.Empty||Program.IsCheck){Notice("无法核对 KA 里的歌曲，未删除");return;}
+        removing=id;Push();
+        try{
+            // Wait out an in-flight append/status read, then block fresh ones until confirmed.
+            while(running&&!closed)await Task.Delay(40);
+            if(closed)return;
+            if(!q.Queued.Contains(slot)){Notice("这首歌已不在待播列表");return;}
+            var reply=await KaPlayer.Remove(order,slot.Entry);
+            if(reply.Code=="ok"&&reply.Removed!=null&&q.ConfirmRemoval(reply.Removed,Clock)){
+                Notice(Persist(true)?"已从点歌姬和 KA 删除":"KA 已删除，队列保存失败");
+            }else Notice(reply.Code switch{
+                "invalid"=>"请更新配套的 KA 补丁后再删除",
+                "playing"=>"这首歌已经开始播放，未删除",
+                "changed"=>"KA 的播放列表变了，未删除",
+                _=>"没收到删除确认，请检查 KA 的播放列表"
+            });
+        }finally{
+            removing=0;
+            if(!closed){Push();await Refresh();}
+        }
+    }
     async Task Cmd(string json){
         using var doc=JsonDocument.Parse(json);var obj=doc.RootElement;
         string Field(string name)=>obj.TryGetProperty(name,out var v)?v.ToString():"";
         int.TryParse(Field("id"),out int id);
         string action=Field("action");
+        if(removing!=0&&action is "next" or "toggle" or "startTest"){Notice("正在删除待播歌曲");return;}
         if(remoteActive&&action is "next" or "toggle" or "startTest"){Notice("正在处理切歌请求");return;}
         if(Field("scope")!=""&&Field("scope")!=q.Scope){Notice("房间已切换，请重新操作");return;}
         if(Program.IsCheck&&action is "launch" or "next" or "toggle" or "resume" or "test" or "connect" or "previewObs" or "obs" or "copyTest")return;
@@ -318,8 +351,6 @@ internal sealed partial class Desk:Window {
                 }
                 break;
             case "saveWidget":SaveWidget(obj);return;
-            case "closeVersions":choices=null;break;
-            case "versions":case "chooseVersion":await VersionCmd(action,id,obj);break;
             case "listSource":case "readList":case "readVisible":await ImportCmd(action,obj);break;
             case "startRun":case "resumeRun":case "settleRun":case "exportRun":
             case "getExtras":case "extras":case "replies":case "importLrc":case "copyLyrics":case "exportStats":case "resetStats":
@@ -330,7 +361,7 @@ internal sealed partial class Desk:Window {
             case "add":{
                 var error=q.Add("host","主播",Field("text"),Clock);
                 if(error==null&&!q.Auto&&room.Id==""&&q.Banner==""&&!Program.IsCheck&&Persist(true))Auto(true);
-                Notice(error??(q.Auto?"正在找歌":"已加入队列，排歌已暂停"));
+                Notice(error!=null?q.WidgetFeedback(Clock,false):q.Auto?"正在找歌":"已加入队列，排歌已暂停");
                 if(error==null&&q.Auto)await Refresh();break;
             }
             case "test":{
@@ -342,17 +373,23 @@ internal sealed partial class Desk:Window {
                 var result=await Task.Run(()=>KaPlayer.Search(word,q.Rules,null,null,null,pin));
                 if(closed)return;q.Finish(null,null,result,Clock);Notice(result.Note);break;
             }
-            case "remove":case "top":q.Edit(id,action);break;
-            case "clear":q.Clear();break;
             case "restrict":{
                 var result=q.Restrict(id,Field("kind")=="user");
                 if(q.Scope=="local")defaults=q.Rules with{Staff="",RemoteSkip=false,Room=""};
                 Notice(Persist(true)?result:"保存失败，请检查磁盘空间");break;
             }
+            case "deletePending":
+                if(Field("scope")==q.Scope&&Guid.TryParse(Field("order"),out var order))await DeletePending(id,order);
+                else Notice("列表已更新，请重新选择");
+                return;
             case "clearHistory":q.ClearHistory();break;
             case "resume":
                 if(q.Auto||room.Testing||q.Busy!=0||!Persist(true)||room.Id!=""&&(!room.Online||q.Scope!=room.Real)){
                     Notice("请等连接或搜索完成");break;
+                }
+                if(q.Unsafe){
+                    q.ArchiveInterrupted();
+                    if(!Persist(true))break;
                 }
                 Auto(true);await Refresh();break;
             case "receive":q.SetReceive(!q.Receiving);break;
@@ -393,41 +430,37 @@ internal sealed partial class Desk:Window {
         Push();
     }
     async Task Refresh(){
-        if(running||closed)return;running=true;
+        if(running||closed||removing!=0)return;running=true;
         var target=q;
         try{
             UpdateRun(Clock);
             var next=await KaPlayer.Read().WaitAsync(TimeSpan.FromSeconds(4));
             if(closed||target!=q)return;
             q.Observe(next,Clock);Push();
-            if(Program.IsCheck||room.Testing||remoteActive||importing||diskError!="")return;
-            if(choices is { } pending){
-                if(pending.Owner==q&&q.EditableVersion(pending.Id)!=null&&Clock-pending.At<120000)return;
-                choices=null;
-            }
+            if(Program.IsCheck||room.Testing||removing!=0||remoteActive||importing||diskError!="")return;
             q.Standby(Clock);
             var task=q.BeginWork(Clock);
             if(task==null){if(q.Revision!=saved)Push();return;}
             // Save the editable request now; journal a possible delivery only at the final gate.
             if(!Persist(true)){q.Finish(task,next.Song,new(Delivery.Cancelled,"保存失败，未操作 KA"),Clock);Push();return;}
-            var token=permit.Token;var rules=q.Rules;var dup=q.Conflicts(task);var lookup=q.LookupOnly;Push();
+            var token=permit.Token;var rules=q.Rules;var dup=q.Conflicts(task);var lookup=q.LookupOnly;var after=q.Tail;Push();
             bool Commit()=>Dispatcher.Invoke(()=>{
                 if(closed||target!=q||token.IsCancellationRequested||!q.CommitHead(task))return false;
                 if(!Persist(true))return false;
                 Push();return true;
             });
             var result=await Task.Run(()=>KaPlayer.Search(Versions.SearchWord(task),rules,next.Song,()=>!closed&&!token.IsCancellationRequested&&
-                (task.User!="idle"||target.StandbyAllowed),dup,task.Target,lookupOnly:lookup,commit:Commit,entry:next.Entry));
+                (task.User!="idle"||target.StandbyAllowed),dup,task.Target,lookupOnly:lookup,commit:Commit,entry:next.Entry,order:task.Order,after:after));
             if(closed||target!=q)return;
             if((lookup||q.Preparing)&&token.IsCancellationRequested)result=new(Delivery.Cancelled,"搜索已取消");
             q.Finish(task,next.Song,result,Clock);Push();
-            if(q.NeedsSearch&&result.Result is Delivery.Preview or Delivery.Sent or Delivery.NoMatch or Delivery.Duplicate)
+            if(q.Auto&&q.List.Count>0&&result.Result is Delivery.Preview or Delivery.Sent or Delivery.NoMatch or Delivery.Duplicate)
                 _=Dispatcher.BeginInvoke(new Action(()=>_ = Refresh()));
         }catch(Exception){
             if(closed||q!=target)return;
             if(q.Busy>0){
                 var request=q.List.Find(x=>x.Id==q.Busy);
-                Auto(false);q.Finish(request,null,q.LockedId==0?new(Delivery.Cancelled,"搜索中断"):new(Delivery.Unknown,"添加中断，请在 KA 里查看下一首是不是这首歌"),Clock);
+                Auto(false);q.Finish(request,null,q.LockedId==0?new(Delivery.Cancelled,"搜索中断"):new(Delivery.Unknown,"添加中断，请查看 KA 的播放列表"),Clock);
             }
             q.Observe(Media.Gone("KA 没有响应，请检查播放器"),Clock);Push();
         }finally{running=false;}

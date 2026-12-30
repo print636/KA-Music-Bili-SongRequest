@@ -18,57 +18,25 @@ internal static partial class Checks {
         }
         Outcome Match(ResultRow r,bool sent=false)=>new(sent?Delivery.Sent:Delivery.Preview,"模拟",r.Song){Selected=r.Selection};
         var q=Make();var t=q.BeginWork(n)!;
-        Assert(q.Preparing&&q.LockedId==0&&q.Snapshot().Busy==0&&q.Edit(2,"top")&&!q.CommitHead(t),
-            "搜首单时改置顶：旧任务不能再点 KA，未点击时存档无风险标志");
-        q.Finish(t,current,new(Delivery.Cancelled,"改序"),n+5);
-        // Older requests resolve first for deduplication, not for dispatch priority.
-        t=q.BeginWork(n+6)!;
-        Assert(q.LookupOnly&&t.Id==1,"置顶不让后单抢走先点者的同曲，先查重不提交");
-        q.Finish(t,current,Match(b),n+9);t=q.BeginWork(n+10)!;
-        Assert(t.Id==2&&q.CommitHead(t)&&q.Snapshot().Busy==2&&!q.CommitHead(t),"重新选择置顶单，只放行一次，保存即将提交的编号");
-        q.Clear();
-        Assert(q.List.Single().Id==2&&!q.Edit(2,"remove"),"已经开始提交不能被清空或移除");
-        q.Finish(t,current,Match(c,true),n+12);
-        Assert(q.Sent?.Item.Id==2&&q.Count==1,"清空不会撤销已经提交给 KA 的歌");
-        q=Make();t=q.BeginWork(n)!;q.Clear();
-        Assert(!q.CommitHead(t)&&q.Count==0,"搜首单时清空，禁止迟到的点击");
-        q.Finish(t,current,Match(b),n+20);
-        Assert(!q.Unsafe&&q.Count==0&&!q.Response.Contains("点歌成功"),"清空后忽略迟到的搜索结果");
-        q=Make();t=q.BeginWork(n)!;
-        q.Chat("11","甲","取消点歌","910",n+10);
-        Assert(!q.CommitHead(t)&&q.List.Single().Id==2,"观众可撤回仍在搜索的队首");
-        q.Finish(t,current,new(Delivery.Unavailable,"迟到"),n+20);
-        Assert(q.Attempts==0&&q.BeginWork(n+30)?.Id==2,"撤回后迟到的错误不阻塞下一单");
-        q=Make();t=q.BeginWork(n)!;q.CommitHead(t);q.Finish(t,current,Match(b,true),n+1);
-        q.Chat("22","乙","点歌 第四曲","910",n+2);
-        var lookup=q.BeginWork(n+3)!;
-        q.Finish(lookup,current,Match(c),n+4);
-        lookup=q.BeginWork(n+5)!;
-        Assert(q.LookupOnly&&q.Edit(2,"top")&&q.List.First().Id==2&&q.Sent?.Item.Id==1,"后单查歌时重复置顶原队首，不会反向移位");
-        q.Chat("22","乙","取消点歌","910",n+6);
-        q.Finish(lookup,current,Match(b),n+7);
-        Assert(q.List.Single().Id==2&&q.Response.EndsWith("#3"),"两次点歌只撤回最新的搜索，旧单不受影响");
-        q.Observe(Frame(b.Song with{Artist=""}),n+100);
-        Assert(q.Played==0&&q.Sent!=null,"自动锁定版本缺歌手时不误报已播");
-        q.Observe(Frame(b.Song with{Seconds=186}),n+6000);
-        Assert(q.Played==0&&q.Unsafe&&!q.Auto,"同名同歌手但时长明显不同，超时转核对");
-        q=Make();t=q.BeginWork(n)!;
-        q.Finish(t,current,new(Delivery.Busy,"首单搜索超时"),n+1);
-        var later=q.BeginWork(n+50)!;
-        q.Finish(later,current,Match(b),n+150);
-        Assert(q.Responses==0&&q.List[1].AwaitingPriority&&!q.Conflicts(t).Any(b.Song.Same),
-            "后单先匹配时暂不报成功，不抢先点用户的同曲");
-        var backup=Line.Open("910",new(),JsonSerializer.Deserialize<Archive>(JsonSerializer.Serialize(q.Snapshot())));
-        backup.Arm(true);backup.Observe(Frame(current),n+200);
-        Assert(backup.List[1].AwaitingPriority&&backup.BeginWork(n+250)?.Id==1,"存档恢复仍按先后查重");
-        t=q.BeginWork(n+4000)!;q.CommitHead(t);q.Finish(t,current,Match(b,true),n+4500);
-        Assert(q.Count==1&&q.Sent?.Item.From=="甲"&&q.Responses==1&&q.History.Any(x=>x.Item.Id==2&&x.State=="重复跳过"),
-            "同曲只留先点者，后单不重复报成功");
-        q=Make();t=q.BeginWork(n)!;
-        q.Finish(t,current,new(Delivery.Busy,"首单搜索超时"),n+1);
-        later=q.BeginWork(n+2)!;q.Finish(later,current,Match(c),n+5);
-        q.Chat("11","甲","撤回点歌","910",n+10);q.BeginWork(n+20);
-        Assert(q.List.Single().Id==2&&!q.List[0].AwaitingPriority&&q.Response.Contains("第三曲"),"先点者撤回，保留并确认后面的有效请求");
+        Assert(q.Preparing&&q.LockedId==0&&q.Snapshot().Busy==0&&q.CommitHead(t),"提交前保存队首，未提交不报成功");
+        q.Finish(t,current,Match(b,true),n+10);
+        t=q.BeginWork(n+20)!;
+        Assert(t.Id==2&&!q.LookupOnly&&q.CommitHead(t),"第一首还没播放也能追加第二首");
+        q.Finish(t,current,Match(c,true),n+40);
+        Assert(q.Queued.Select(x=>x.Item.Id).SequenceEqual([1,2])&&q.Count==2&&q.Response.Contains("第 2 位"),"两首已排进 KA，查重和反馈包含整队");
+        q.Observe(Frame(b.Song),n+80);
+        Assert(q.Played==1&&q.Sent?.Item.Id==2,"换曲取出队首，后续不再搜索");
+        q.Observe(Frame(c.Song),n+90);
+        Assert(q.Played==2&&q.Count==0,"连续两首播放完成");
+        q=Make();t=q.BeginWork(n)!;q.Arm(false);
+        Assert(!q.CommitHead(t),"停止排歌后迟到的搜索不提交");
+        q.Finish(t,current,new(Delivery.Cancelled,"停止"),n+20);
+        Assert(q.Count==2&&!q.Unsafe,"停止排歌仍保留点单");
+        q=Make();t=q.BeginWork(n)!;q.Finish(t,current,Match(b,true),n+10);
+        q.Observe(Frame(new Song(b.Song.Title,"",180)),n+100);
+        Assert(q.Played==0&&q.Sent!=null,"旧存档缺少歌手时不误报已播");
+        q.Observe(Frame(b.Song with{Seconds=250}),n+6500);
+        Assert(q.Played==0&&q.Unsafe&&!q.Auto,"旧存档版本不符停止排歌");
         q=Make(177);t=q.BeginWork(n)!;
         Assert(!q.LookupOnly&&KaPlayer.CanQueue(current,q.Now,.8)&&!KaPlayer.CanQueue(current,q.Now,2.1)&&
             !KaPlayer.CanQueue(current,q.Now with{Playing=false}),"剩三秒立即安排，耗时过长或暂停时禁止抢点");
@@ -145,10 +113,26 @@ internal static partial class Checks {
             Versions.Choose([b,a],"样例甲",new(),null,out _)==0&&Versions.Choose([a,b],"样例甲",new(),b.Selection,out _)==1,
             "同名多专辑按 KA 排名取第一条，锁定专辑优先于排名");
         var other=new ResultRow(target with{Artist="测试乙"},"另一专辑");
-        Assert(Versions.Choose([other,a,b],"样例甲｜测试甲",new(),null,out _)==-1&&
-            Versions.Choose([other,a,b],"样例甲",new(Block:"测试乙"),null,out _)==-1,"首条违反歌手约束或禁点时不会改选后面的歌");
-        Assert(Versions.Choose([new(pad,"其他"),a,b,other],"样例甲",new(),null,out decision)==0&&decision=="",
-            "后面有完全匹配的版本，也以 KA 的第一条为准");
+        Assert(Versions.Choose([other,a,b],"样例甲｜测试甲",new(),null,out _)==1&&
+            Versions.Choose([other,a,b],"样例甲｜不存在",new(),null,out _)==-1,"指定歌手时在整页中找，找不到不改选");
+        Assert(Versions.Choose([other,a,b],"样例甲",new(Block:"测试乙"),null,out _)==-1,"同名首选受限时不绕过规则");
+        Assert(Versions.Choose([new(pad,"其他"),a,b,other],"样例甲",new(),null,out decision)==1&&decision=="",
+            "精确歌名优先于不相关的首条");
+        ResultRow wrong=new(new("美しい鰭","millsage",210),"美しい鰭"){SongId=11};
+        ResultRow dice=new(new("Odd Dice","millsage",248),"Odd Dice"){SongId=12};
+        ResultRow cover=new(new("Odd Dice","另一位歌手",241),"其他"){SongId=13};
+        ResultRow[] hits=[wrong,dice,cover];
+        Assert(Versions.Choose(hits,"Odd Dice",new(),null,out _)==1&&
+            Versions.Choose(hits,"ＯＤＤ　 dice ",new(),null,out _)==1,"多词英文歌名：忽略大小写、全角和多余空格，同名按原顺序");
+        Assert(Versions.Choose([new(new("Odd","Dice",160),"其他"),dice],"Odd Dice",new(),null,out _)==1,
+            "完整歌名优先于误拆的歌名和歌手");
+        Assert(Versions.Choose(hits,"Odd Dice｜另一位歌手",new(),null,out _)==2&&
+            Versions.Choose(hits,"Odd Dice millsage",new(),null,out _)==1&&
+            Versions.Choose(hits,"Odd Dice",new(),cover.Selection,out _)==2,"指定歌手及锁定的歌曲不被第一条同名结果替换");
+        Assert(Versions.Choose(hits,"Odd Dice",new(Block:"Odd"),null,out _)==-1&&
+            Versions.Choose([wrong,dice with{Enabled=false},cover],"Odd Dice",new(),null,out _)==-1,"同名目标受限，不误播首条或其他同名歌曲");
+        Assert(Versions.Choose(hits,"不完整关键词",new(),null,out _)==0&&
+            Versions.Choose(hits,"Odd Dice｜",new(),null,out _)==-1,"普通关键词无精确匹配仍用第一条，明确指定歌手不能留空");
         Assert(Versions.Choose([a with{Enabled=false},b with{Hint="无版权"}],"样例甲",new(),null,out decision)==-1&&
             decision.Contains("不可用")&&Versions.Choose([other,a],"样例甲",new(),b.Selection,out decision)==-1&&decision.Contains("未找到"),
             "全不可用或指定专辑消失仍待核对，不降级为其他结果");
@@ -163,35 +147,27 @@ internal static partial class Checks {
         Assert(q.Sent?.Item.Id==first.Id&&q.Played==0&&replies.Single().Contains("点歌成功：样例甲 · 测试乙"),
             "可直接安排下一首时只搜一次，成功提示含所选歌名和实际歌手");
         var second=q.BeginWork(now+11)!;
-        Assert(q.LookupOnly&&q.Busy==second.Id&&q.Snapshot().Busy==0&&q.BeginWork(now+12)==null&&q.Conflicts(second).Contains(other.Song),
-            "B 等待换曲时立即查 C，查歌不写点击标识，不重入，查重包含 B");
+        Assert(!q.LookupOnly&&q.Busy==second.Id&&q.Snapshot().Busy==0&&q.BeginWork(now+12)==null&&q.Conflicts(second).Contains(other.Song),
+            "B 等待换曲时立即处理 C，不能重入，查重包含 B");
         var fallback=new ResultRow(new("样例乙（现场）","歌手丙",195),"专辑丙");
         int indexC=Versions.Choose([fallback],second.Text,q.Rules,null,out _);
         Outcome Found(ResultRow r)=>new(Delivery.Preview,"已找到",r.Song){Selected=r.Selection};
-        q.Finish(second,pad,Found(fallback),now+100);
+        q.Finish(second,pad,Found(fallback) with{Result=Delivery.Sent},now+100);
         Assert(indexC==0&&q.Response.Contains("点歌成功：样例乙（现场） · 歌手丙")&&q.Response.Contains("第 2 位")&&
-            q.List.Single().Label=="样例乙（现场） · 歌手丙"&&q.Sent?.Item.Id==first.Id&&!q.NeedsSearch&&replies.Count==2,
-            "未准确匹配时，待播歌单与反馈显示首条实际版本，不拿关键词报成功");
+            q.Queued.Last().Item.Label=="样例乙（现场） · 歌手丙"&&q.Sent?.Item.Id==first.Id&&!q.NeedsSearch&&replies.Count==2,
+            "只在 KA 确认后显示排队位置与实际歌名");
         Assert(Bili.ShortReply(q.Response).Contains("样例乙（现场）")&&Bili.ShortReply(q.Response).Length<=20,
             "短弹幕优先保留实际歌名，遵守 20 字限制");
         q.Chat("13","观众丙","点歌 样例丙","100",now+115);
         var third=q.BeginWork(now+120)!;
-        Assert(third.Text=="样例丙"&&q.LookupOnly&&q.Conflicts(third).Any(fallback.Song.Same),"第三首也立即搜，查重包括已选定的待播版本");
+        Assert(third.Text=="样例丙"&&!q.LookupOnly&&q.Conflicts(third).Any(fallback.Song.Same),"第三首也立即搜索并检查整队");
         q.Finish(third,pad,new(Delivery.NoMatch,"没找到"),now+130);
         Assert(!q.Response.Contains("点歌成功")&&q.Held.Count==0&&q.History[0].State=="已跳过"&&q.Sent?.Item.Id==first.Id,
             "搜不到直接跳过，不报成功，不撤回上一单");
         q.Observe(Playing(other.Song),now+1200);
-        Assert(picked==0&&q.Played==1&&q.Playing?.Id==first.Id&&q.List.Single().Text=="样例乙"&&q.Auto,
-            "只点歌名，多歌手取首位并确认起播，不阻塞下一单");
-        var restored=Line.Open("100",new(),System.Text.Json.JsonSerializer.Deserialize<Archive>(System.Text.Json.JsonSerializer.Serialize(q.Snapshot())));
-        var locked=restored.List.Single();
-        Assert(locked.Target==fallback.Selection&&locked.Ready&&Versions.Choose([other],Versions.SearchWord(locked),q.Rules,locked.Target,out _)<0,
-            "重启保留已找到的专辑和时长，排名变化不换歌");
-        var dispatch=q.BeginWork(now+3000)!;
-        Assert(dispatch.Id==second.Id&&!q.LookupOnly&&dispatch.Target==fallback.Selection,"B 开始后只接播 C 的指定版本");
-        int nReplies=replies.Count;
-        q.Finish(dispatch,other.Song,new(Delivery.Sent,"模拟",fallback.Song){Selected=fallback.Selection},now+3100);
-        Assert(nReplies==replies.Count&&q.Plus.Stats.Accepted==3&&q.Plus.Stats.Started==1,"接播不二次报成功，接单和起播统计不翻倍");
+        Assert(picked==0&&q.Played==1&&q.Playing?.Id==first.Id&&q.Sent?.Item.Id==second.Id&&q.Auto,
+            "只点歌名，同名歌曲取第一首");
+        Assert(q.BeginWork(now+3000)==null&&q.Plus.Stats.Accepted==3&&q.Plus.Stats.Started==1,"已排歌曲不二次搜索，起播不重复计数");
         q=Ready();q.Observe(Playing(pad) with{Playing=false},now);
         q.Chat("15","观众","点歌 输入词","100",now);
         var read=q.BeginWork(now)!;
@@ -209,24 +185,22 @@ internal static partial class Checks {
         var migrated=Line.Open("100",new(),old);
         Assert(migrated.Count==0&&migrated.Held.Count==0&&migrated.History.First().State=="已跳过","旧待处理单移入历史，不再发送");
         var loose=new ResultRow(new("样例甲（现场版）","测试乙",210),"现场");
-        Assert(Versions.Choose([loose,a],"样例甲",new(),null,out _)==0&&
-            Versions.Choose([loose,b],"样例",new(),null,out _)==0,"搜索首条优先，不再给同名项加权");
+        Assert(Versions.Choose([loose,a],"样例甲",new(),null,out _)==1&&
+            Versions.Choose([loose,b],"样例",new(),null,out _)==0,"完整标题优先于现场版，只有部分关键词时按原顺序");
         var legacy=JsonSerializer.Deserialize<Options>("{\"FirstFallback\":false,\"Gap\":8}")!;
         Assert(legacy.Gap==8&&Versions.Choose([loose],"样例甲",legacy,null,out _)==0&&
             Versions.Choose([loose],"样例甲",new(),b.Selection,out _)<0&&Versions.Choose([],"样例甲",new(),null,out _)<0,
             "忽略旧开关，仍保护已锁定的版本和空结果");
         Assert(Versions.Choose([loose with{Enabled=false},a],"样例",new(),null,out _)<0&&
-            Versions.Choose([loose,a with{Hint="无版权"}],"样例甲",new(),null,out _)==0&&
-            Versions.Choose([loose],"样例",new(Block:"现场"),null,out _)<0,"仅检查首条可播性，禁点和不可播仍拦截");
+            Versions.Choose([loose,a with{Hint="无版权"}],"样例甲",new(),null,out _)==-1&&
+            Versions.Choose([loose],"样例",new(Block:"现场"),null,out _)<0,"检查选中版本的可播性，禁点和不可播仍拦截");
         var bad=Versions.Check([a with{Enabled=false},b with{Hint="暂无版权"},a with{Song=target with{Seconds=0}},a with{Hint="仅可试听"}],"样例甲",new(),null,null,[]);
         Assert(bad.All(row=>row.Error!="")&&Versions.Reason(a,new(Minutes:1))!=""&&Versions.Reason(a,new(Block:"样例"))!=""&&Versions.Reason(a,new())=="",
             "可用性预检：灰色按钮、版权提示、时长缺失、试听、超长及拦截词不放行");
         q=Ready();q.Chat("11","观众","点歌 样例甲","100",now);var item=q.Begin(now)!;
-        q.Finish(item,pad,new(Delivery.Cancelled,"撤销"),now);q.Arm(false);
-        Assert(q.ChooseVersion(item.Id,b)==null&&q.Held.Count==0&&q.List.Single().Exact?.Album=="专辑二"&&q.Plus.Stats.Accepted==1&&!q.Auto,
-            "手动调整待播版本不会重复建单");
-        q=Ready();q.Chat("11","观众","点歌 样例甲","100",now);item=q.Begin(now)!;q.Finish(item,pad,new(Delivery.Unknown,"不确定"),now);
-        Assert(q.ChooseVersion(item.Id,a)!=null&&q.Unsafe,"提交结果不明时不允许靠选版本绕过核对");
+        q.Finish(item,pad,new(Delivery.Unknown,"不确定"),now);
+        var saved=Line.Open("100",new(),q.Snapshot());
+        Assert(saved.Unsafe&&saved.Banner!=""&&saved.Add("host","主播","样例甲",now)!=null,"异常状态重启后仍阻止重复添加");
         Line Idle(){
             var l=Ready();l.Configure(new(Standby:true,Quiet:10,Playlist:"备用甲"));
             l.Observe(Playing(pad,180),now);l.Standby(now+20000);return l;
@@ -240,12 +214,11 @@ internal static partial class Checks {
         Assert(q.Response.Contains("第1位"),"R5 交接期间查单位置和接单提示一致");
         List<string> sent=[];q=Ready();q.ReplyOut=sent.Add;
         void Add(string key)=>q.Chat("22","乙","点歌 "+key,"100",now);
-        Add("待移除");q.Edit(q.List.Single().Id,"remove");Add("重复单");q.Finish(q.Begin(now),pad,new(Delivery.Duplicate,"模拟"),now+100);
+        Add("重复单");q.Finish(q.Begin(now),pad,new(Delivery.Duplicate,"模拟"),now+100);
         Add("失败单");q.Finish(q.Begin(now+3000),pad,new(Delivery.NoMatch,"模拟"),now+4000);
-        Assert(sent.Count==3&&sent.Any(x=>x.Contains("已移除"))&&sent.Any(x=>x.Contains("重复点歌，已跳过"))&&sent.Any(x=>x.Contains("已跳过")),
-            "移除、去重和搜索失败各回复一次");
+        Assert(sent.Count==2&&sent.Any(x=>x.Contains("重复点歌，已跳过"))&&sent.Any(x=>x.Contains("已跳过")),"去重和搜索失败各回复一次");
         q.Chat("22","乙","查歌","100",now+6000);
-        Assert(q.Response.Contains("已跳过")&&q.Response.Contains("#")&&sent.Count==3,"查单可见已跳过，无重复通知");
+        Assert(q.Response.Contains("已跳过")&&q.Response.Contains("#")&&sent.Count==2,"查单可见已跳过，无重复通知");
         q.Chat("23","丙","查歌","100",now+6000);
         Assert(q.Response.Contains("暂无点歌"),"R6 查单不返回其他人的记录");
         var pending=new ReplyBacklog();
@@ -279,7 +252,8 @@ internal static partial class Checks {
             Versions.Choose([new(song,"甲"),new(artist2,"乙")],word,q.Rules,null,out _)==0,
             "歌手选填，唯一或多条可用同名版本均选搜索首位");
         var live=song with{Title="模拟甲（现场版）"};
-        Assert(q.ChooseVersion(1,new(live,"示例专辑"))==null&&q.BanText(q.List[0])==live.Title+" "+live.Artist,
+        q.List[0]=q.List[0] with{Found=new ResultRow(live,"示例专辑").Selection};
+        Assert(q.BanText(q.List[0])==live.Title+" "+live.Artist,
             "禁点预览展示锁定曲目，不使用之前的搜索词");
         Assert(q.Restrict(1,false).Contains("已禁点")&&q.Count==0&&q.Rules.Excluded(live.Title,live.Artist)&&
             !q.Rules.Excluded(song.Title,song.Artist)&&!q.Rules.Excluded(live.Title,artist2.Artist)&&
@@ -289,14 +263,8 @@ internal static partial class Checks {
         q.Configure(new(Catalog:"123456 | 模拟甲 | 样本乙"));
         Assert(new[]{"模拟甲","模拟甲 | 样本乙","模拟甲｜样本乙","ID:123456"}.All(x=>Ask("点歌 "+x)=="这首歌不符合点歌规则")&&
             q.Count==0&&q.Held.Count==0&&q.Plus.Stats.Accepted==0,"禁歌在收单前拦截：歌名、两种分隔符、登记编号");
-        Assert(Ask("点歌 第一首")==null&&Ask("点歌 第二首")==null&&q.Edit(2,"top")&&Ask("撤回点歌")==null&&
-            q.List.Single().Id==1&&q.Response.EndsWith("#2"),"置顶不影响撤回最近一单");
-        q=Line.Open("100",new(Gap:0,PerUser:3));
-        Ask("点歌 第一首");Ask("点歌 第二首");Ask("点歌 第三首");q.Edit(3,"top");
-        q.Arm(true);q.Observe(new(true,true,song,10,180,""),now);
-        var busy=q.Begin(now+1);
-        Assert(busy?.Id==3&&Ask("取消点歌")!=null&&q.Response.Contains("正在提交")&&q.List.Select(t=>t.Id).SequenceEqual([3,1,2]),
-            "最近一单已在提交时，拒绝撤回，不误撤更早订单");
+        Ask("点歌 第一首");Ask("点歌 第二首");Ask("撤回点歌");
+        Assert(q.List.Select(t=>t.Id).SequenceEqual([1,2]),"不支持撤歌，严格按收到顺序排");
         q=Line.Open("100",new());q.Configure(new(Standby:true,Quiet:10,Playlist:imported));
         q.Arm(true);now=Environment.TickCount64;q.Observe(new(true,true,song,160,180,""),now);
         q.Standby(now+20000);
@@ -336,10 +304,10 @@ internal static partial class Checks {
         Assert(q.Plus.Stats.Gifts==10&&!q.Features.Gated,"切换礼物记录不重计，且不改变点歌身份门槛");
         q.Chat("91","测试人","点歌 例子甲","100",1);q.Chat("91","测试人","取消点歌","100",2);
         q.Chat("91","测试人","我的点歌","100",3);
-        Assert(q.Response.Contains("已撤回")&&q.Count==0,"R6 观众可查询已撤回订单");
+        Assert(q.Response.Contains("第1位")&&q.Count==1,"查询不改变排队顺序");
         Signal(end.RootElement);Signal(end.RootElement);
         var recap=q.Plus.Finished.Single();
-        Assert(q.Plus.Current==null&&recap.Accepted==1&&recap.Dropped==1&&recap.Gifts==10&&q.Plus.Stats.Gifts==10,"重复下播只结算一次，保留准确的接单、撤回与礼物数");
+        Assert(q.Plus.Current==null&&recap.Accepted==1&&recap.Dropped==0&&recap.Gifts==10&&q.Plus.Stats.Gifts==10,"重复下播只结算一次，保留准确的接单和礼物数");
         var home=Path.Combine(Program.Home,"report-test");
         var shelf=new Shelf(home);shelf.Save(q);
         var restored=shelf.Load("100",new());

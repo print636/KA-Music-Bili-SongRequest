@@ -31,18 +31,22 @@ internal static class Versions {
         }).ToArray();
     }
     public static int Choose(ResultRow[] rows,string word,Options rules,Pin? pin,out string note){
-        // A request uses KA's first row. Never silently replace a blocked first row.
-        // A saved version is a lookup by identity, not a new ranking decision.
         note="没有搜到歌曲";
         if(rows.Length==0||string.IsNullOrWhiteSpace(word))return -1;
         if(pin==null){
-            var first=rows[0];
-            note=Reason(first,rules);
-            if(note!="")return -1;
-            if(word.IndexOfAny(['|','｜'])>=0&&first.Song.Score(word)!=1000){
-                note="第一首与指定歌手或歌名不符";return -1;
+            bool specified=word.IndexOfAny(['|','｜'])>=0;
+            // A multi-word title outranks a possible title/artist split.
+            // Keep KA's order within each group. Never re-rank a pinned recording.
+            string key=Song.Forms(word);
+            int pick=specified?-1:Array.FindIndex(rows,r=>Song.Forms(r.Song.Title)==key);
+            if(pick<0)pick=Array.FindIndex(rows,r=>r.Song.Score(word)==1000);
+            if(pick<0){
+                if(specified){note="没找到这位歌手的这首歌";return -1;}
+                pick=0;
             }
-            return 0;
+            // Check the selected row without bypassing restrictions on that version.
+            note=Reason(rows[pick],rules);
+            return note==""?pick:-1;
         }
         note="未找到已选版本";
         for(int i=0;i<rows.Length;i++){
@@ -53,17 +57,17 @@ internal static class Versions {
         }
         return -1;
     }
-    public static string SearchWord(Ticket item)=>item.Target?.Keyword??item.Text.Trim();
+    public static string SearchWord(Ticket item)=>item.Target!=null&&item.Target.Pick!=Guid.Empty?item.Text.Trim():item.Target?.Keyword??item.Text.Trim();
     // Only flatten the separator for KA search; score against the original request.
     public static string PlayerQuery(string word)=>Regex.Replace(word,@"\s*[|｜]\s*"," ").Trim();
 }
 internal sealed partial class Line {
     public bool LookupOnly {get;private set;}
-    // The queue stays editable until the UI thread validates the head and journals the click.
+    // The queue stays editable until the UI thread validates the head and journals the order.
     public bool Preparing {get;private set;}
     public int LockedId=>LookupOnly||Preparing?0:Math.Max(0,Busy);
     public bool CommitHead(Ticket t){
-        if(!Preparing||Busy!=t.Id||!Auto||Unsafe||Sent!=null||List.FirstOrDefault()!=t||
+        if(!Preparing||Busy!=t.Id||!Auto||Unsafe||List.FirstOrDefault()!=t||
            t.AwaitingPriority||Restricted(t)||t.User=="idle"&&!StandbyAllowed)return false;
         Preparing=false;Touch();return true;
     }
@@ -75,12 +79,12 @@ internal sealed partial class Line {
             var song=new Song(p.Title,p.Artist,p.Seconds);
             if(song.Same(Now.Song)||Conflicts(t).Any(song.Same)){
                 List.Remove(t);Record(t,"重复跳过","已经有人点了这首歌",song);
-                Log($"#{t.Id} 已有人先点了 {t.Label}");continue;
+                Log($"#{t.Id} 已有人先点了 {t.Label}");Failed(t.From,DuplicateReason(song,"这首歌已在队列里"));continue;
             }
             int i=List.IndexOf(t);
             var ready=t with{AwaitingPriority=false};
             List[i]=ready;Record(ready,"已匹配",p.Album,song);
-            Success(ready,i+(Sent==null?1:2));
+            Touch();
         }
     }
     int lookupAttempts,lookupId;
@@ -88,8 +92,7 @@ internal sealed partial class Line {
     public bool NeedsSearch=>Auto&&List.Any(t=>!t.Ready&&t.User!="idle");
     public Ticket? BeginWork(long now){
         if(!Auto||Unsafe||Busy!=0||List.Count==0)return null;
-        // One KA search at a time. If the next slot is free, resolve and submit the
-        // head in the same pass. A full slot never blocks the rest of the searches.
+        // Process in order. Paused or changing tracks can still cache a search.
         SettlePriority();
         if(List.Count==0)return null;
         var first=List[0];
@@ -101,21 +104,22 @@ internal sealed partial class Line {
             !(x.Id==failedId&&Attempts>0&&now<retryAt)).MinBy(x=>x.Id);
         if(t==null||t.Id==lookupId&&now<lookupRetry)return null;
         if(Restricted(t)){
-            List.Remove(t);Record(t,"受限跳过");Feedback(t.From+" · 不符合规则，已跳过");return null;
+            List.Remove(t);Record(t,"受限跳过");Failed(t.From,"这首歌不符合点歌规则");return null;
         }
         if(lookupId!=t.Id){lookupId=t.Id;lookupAttempts=0;}
         LookupOnly=true;Busy=t.Id;return t;
     }
     public Song[] Conflicts(Ticket t){
         var songs=Duplicates().ToList();
-        if(Sent!=null)songs.Add(Sent.Song);
+        songs.AddRange(Queued.Select(x=>x.Song));
         foreach(var other in List)
             if(other.Id!=t.Id&&other.Ready&&(!other.AwaitingPriority||other.Id<t.Id)&&other.Target is Pin p)
                 songs.Add(new(p.Title,p.Artist,p.Seconds));
         return songs.ToArray();
     }
     void Success(Ticket t,int position){
-        Feedback($"点歌成功：{t.Label}（{t.From}，第 {position} 位）");
+        Feedback($"点歌成功：{t.Label}（{t.From}，第 {position} 位）",
+            $"{t.From}点歌成功：{t.Target?.Title??t.Label} · 第 {position} 位",t.Order);
         Log(Response,"song");
         if(t.User is not ("idle" or "host"))ReplyOut?.Invoke(Response);
     }
@@ -126,7 +130,7 @@ internal sealed partial class Line {
             lookupRetry=now+3500L*++lookupAttempts;
             Log($"#{t.Id} 第 {lookupAttempts}/{Rules.Retries} 次：{result.Note}","warn");
             if(lookupAttempts>=Rules.Retries){
-                if(result.Result==Delivery.Unavailable)PlayerUnavailable(result.Note);
+                if(result.Result==Delivery.Unavailable)PlayerUnavailable(t,result.Note);
                 else{
                     Hold(t,"多次失败："+result.Note,false);
                     if(++timedOutSongs>=2)Stop("连续两首搜歌超时。请检查网络和 KA 登录状态，再点「继续排歌」");
@@ -137,7 +141,7 @@ internal sealed partial class Line {
         lookupAttempts=lookupId=0;lookupRetry=0;timedOutSongs=0;
         if(result.Result==Delivery.Duplicate){
             List.RemoveAt(i);Record(t,"重复跳过",result.Note,result.Song);
-            Feedback(t.From+" · 这首歌已点过");return;
+            Failed(t.From,DuplicateReason(result.Song,result.Note));return;
         }
         if(result.Result!=Delivery.Preview||result.Song is not Song song||result.Selected is not Pin selection){
             Hold(t,result.Note,false);return;
@@ -148,25 +152,6 @@ internal sealed partial class Line {
         List[i]=found;
         if(found.AwaitingPriority){Log($"#{t.Id} 已找到，正在检查前面有没有人点过");return;}
         Record(found,"已匹配",selection.Album,song);
-        Success(found,i+(Sent==null?1:2));
-    }
-    public Ticket? EditableVersion(int id)=>List.Find(t=>t.Id==id&&t.User!="idle");
-    public string? ChooseVersion(int id,ResultRow chosen){
-        var t=EditableVersion(id);if(t==null||Busy!=0)return "请等搜索结束后再试";
-        if(Restricted(t))return "这首歌不符合规则";
-        var why=Versions.Reason(chosen,Rules);if(why!="")return why;
-        if(t.Exact is {Key:not "manual"} required&&!required.Matches(chosen.Song,chosen.Album))return "歌名、歌手或版本与登记信息不符";
-        if(chosen.Song.Same(Now.Song)||Duplicates().Any(chosen.Song.Same))return "这首歌正在播或刚播过";
-        if(List.Any(o=>o.Id!=id&&(o.Target?.Matches(chosen.Song,chosen.Album)==true||chosen.Song.Score(o.Text)==1000)))return "这首歌已经在排队";
-        var pin=chosen.Selection;
-        if(t.Exact is {Key:not "manual"} original)pin=pin with{Key=original.Key,Seconds=original.Seconds>0?original.Seconds:pin.Seconds};
-        var fixedTicket=t with{Exact=pin,Found=chosen.Selection,AwaitingPriority=false};
-        int i=List.FindIndex(x=>x.Id==id);
-        if(i<0)return "这首歌已不在队列";
-        List[i]=fixedTicket;
-        Record(fixedTicket,"已指定版本",chosen.Album,chosen.Song);
-        Log($"#{id} 已选 {pin.Keyword}（{pin.Seconds} 秒），排队顺序不变");
-        if(!t.Ready||t.AwaitingPriority)Success(fixedTicket,List.IndexOf(fixedTicket)+(Sent==null?1:2));
-        return null;
+        Log($"#{t.Id} 已找到 {found.Label}，等 KA 加歌");
     }
 }

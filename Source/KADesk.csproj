@@ -11,7 +11,7 @@
     <SelfContained>false</SelfContained>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.6.0</Version>
+    <Version>0.6.5</Version>
     <Description>B 站弹幕排队 · 连接补丁版 KA Music</Description>
     <DebugType>none</DebugType>
   </PropertyGroup>

@@ -31,6 +31,7 @@ internal sealed record Badge(int Guard=0,int Medal=0);
 internal sealed record Present(string Id,string Uid,string From,string Gift,int Units,string GiftId="");
 internal sealed record Pin(string Key,string Title,string Artist,int Seconds=0,string Album=""){
     public long SongId {get;init;}
+    public Guid Pick {get;init;}
     [JsonIgnore] public string Keyword=>Title+" "+Artist;
     static string Exact(string value)=>Regex.Replace(value.Trim().Normalize(NormalizationForm.FormKC),@"\s+"," ").ToUpperInvariant();
     public bool Confirms(Song song)=>Exact(Title)==Exact(song.Title)&&Exact(Artist)==Exact(song.Artist)
@@ -113,7 +114,7 @@ internal sealed class Statistics {
     public Dictionary<string,Totals> People {get;set;}=new();
     public Dictionary<string,Totals> Tracks {get;set;}=new();
     public void Count(Ticket t,string state){
-        bool completed=state is "已播放" or "人工确认",added=state is "已收到" or "已排队",drop=state is "已撤回" or "受限移除" or "已移除" or "已清空" or "受限跳过" or "主播跳过" or "重复跳过" or "已跳过" or "未确认播放";
+        bool completed=state is "已播放" or "人工确认",added=state is "已收到" or "已排队",drop=state is "已撤回" or "受限移除" or "已移除" or "已清空" or "受限跳过" or "主播跳过" or "重复跳过" or "已跳过" or "放弃确认";
         if(!added&&!completed&&!drop)return;
         if(t.User=="idle"){if(completed)Fallback++;return;}
         if(t.User=="host"){if(completed)Host++;return;}

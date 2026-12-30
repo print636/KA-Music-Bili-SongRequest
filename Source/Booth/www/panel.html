@@ -7,13 +7,12 @@
 <body>
 <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
  <defs>
+ <symbol id="closeDialog" viewBox="0 0 24 24"><path d="M5 5L19 19M19 5L5 19" stroke-width="2.4"/></symbol>
  <symbol id="tv" viewBox="0 0 24 24"><path d="m7 2 4 4m6-4-4 4M5 6h14q3 0 3 3v9q0 3-3 3H5q-3 0-3-3V9q0-3 3-3ZM8 12v3m8-3v3"/></symbol>
  <symbol id="tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2.5"/><circle cx="15" cy="17" r="2.5"/></symbol>
  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2.8"/><path d="M12 17v4m-5 0h10M10 8l4 2-4 2z"/></symbol>
  <symbol id="send" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
  <symbol id="next" viewBox="0 0 24 24"><path fill="currentColor" d="M5 5v14l10-7z"/><path d="M19 5v14" stroke-width="3"/></symbol>
- <symbol id="omit" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
- <symbol id="up" viewBox="0 0 24 24"><path d="M5 4h14m-7 16V9m-6 6 6-6 6 6"/></symbol>
  <symbol id="play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z" fill="currentColor"/></symbol>
  <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
  <symbol id="addto" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
@@ -108,7 +107,7 @@
    </div>
   </div>
   <div id="historyList" class="scroll" hidden></div>
-  <div class="bar foot"><button id="receive">暂停收歌</button><span id="mode">连接后自动排歌</span><button id="clear">清空待播</button><button id="clearHistory" hidden>清除历史</button></div>
+  <div class="bar foot"><button id="receive">暂停收歌</button><span id="mode">连接后自动排歌</span><button id="clearHistory" hidden>清除历史</button></div>
  </section>
 </main>
 <dialog id="welcome" aria-labelledby="welcomeTitle">
@@ -123,7 +122,7 @@
  <div class="bar"><label><input type="checkbox" id="noIntro">不再提示</label><button class="primary" id="gotIt" autofocus>知道了</button></div>
 </dialog>
 <dialog id="rules"><form id="prefs">
- <div class="bar"><h2>点歌规则</h2><button type="button" data-close aria-label="关闭"><svg class="ic"><use href="#omit"/></svg></button></div>
+ <div class="bar"><h2>点歌规则</h2><button type="button" data-close aria-label="关闭点歌规则"><svg class="ic" aria-hidden="true"><use href="#closeDialog"/></svg></button></div>
  <p class="sub" id="scopeLabel"></p>
  <nav class="switcher" id="ruleNav" aria-label="规则分类">
   <button type="button" aria-pressed="true" data-page="basic">点歌限制</button>
@@ -140,7 +139,7 @@
 
  <label>其他点歌口令（选填）<input id="alias" maxlength="8" placeholder="例如：点播"></label>
  <label class="check"><input id="requireUid" type="checkbox">识别不到观众 UID 时拒绝点歌</label>
- <label class="check"><input id="feedback" type="checkbox">挂件显示点歌结果和排队位置</label>
+ <label class="check"><input id="feedback" type="checkbox">挂件显示点歌人和结果（5 秒）</label>
  </div>
  <div id="guards" class="rpage" hidden>
  <div class="grid">
@@ -156,7 +155,7 @@
  <label>黑名单 UID<input id="denyIds" maxlength="4200" placeholder="多个 UID 用逗号分隔"></label>
  <label>白名单 UID（留空不限）<input id="allowIds" maxlength="4200" placeholder="填了就只有名单内的观众和授权房管能点歌"></label>
  <label>授权房管 UID<input id="staff" maxlength="4200" placeholder="填 B 站 UID，不能填昵称"></label>
- <small>B 站房管也要填 UID。黑名单优先。房管可发「暂停收歌」「恢复收歌」「置顶 #编号」「移除 #编号」。「暂停送歌」会暂停排歌，KA 继续播。</small>
+ <small>B 站房管也要填 UID。黑名单优先。房管可发「暂停收歌」「恢复收歌」。「暂停送歌」会暂停排歌，KA 继续播。</small>
  <label class="check"><input id="remoteSkip" type="checkbox">允许授权房管立即切歌</label>
  <small>自动排歌时，房管发「切歌」或「下一首」会立即切歌。两次至少隔 10 秒。</small>
  </div>
@@ -175,7 +174,6 @@
 <dialog id="orderAction"><div class="bar"><h2>管理点歌</h2><button data-close>关闭</button></div>
  <p id="orderTitle"></p><p id="orderUser"></p>
  <p class="sub">已经加到 KA 的歌不会移除。禁歌或屏蔽后，可在「规则」里解除。</p>
- <button class="primary full" id="pickVersion">选择歌曲版本</button>
  <div class="bar actions"><button id="banSong">禁点这首</button><button id="banUser">屏蔽此 UID</button></div>
 </dialog>
 <dialog id="archives">
@@ -187,7 +185,7 @@
  <div class="bar widgetHead">
   <h2 id="obsHeading"><svg class="ic" aria-hidden="true"><use href="#monitor"/></svg>直播挂件<span>编辑样式</span></h2>
   <span id="widgetScope"></span>
-  <button id="wClose" aria-label="关闭编辑器"><svg class="ic"><use href="#omit"/></svg></button>
+  <button id="wClose" type="button" aria-label="关闭直播挂件编辑器"><svg class="ic" aria-hidden="true"><use href="#closeDialog"/></svg></button>
  </div>
  <div class="widgetBody">
   <section class="wStudio" aria-label="点歌信息框预览">
@@ -243,14 +241,14 @@
       <label title="显示已播放时间、进度和总时长">歌曲进度条<input data-w="progress" type="checkbox" role="switch"></label>
       <label>歌手<input data-w="artist" type="checkbox" role="switch"></label>
       <label>点歌编号<input data-w="numbers" type="checkbox" role="switch"></label>
-      <label>点歌人昵称<input data-w="names" type="checkbox" role="switch"></label>
-      <label>点歌提示<input data-w="feedback" type="checkbox" role="switch"></label>
+      <label>当前和待播昵称<input data-w="names" type="checkbox" role="switch"></label>
+      <label>点歌结果与昵称<input data-w="feedback" type="checkbox" role="switch"></label>
       <label>标记下一首<input data-w="next" type="checkbox" role="switch"></label>
       <label title="当前曲名放不下时再滚动">长歌名滚动<input data-w="scroll" type="checkbox" role="switch"></label>
       <label>右上角说明<input data-w="hint" type="checkbox" role="switch"></label>
       <label>空闲时隐藏<input data-w="hideIdle" type="checkbox" role="switch"></label>
      </div>
-     <small id="wPrivacy" hidden>隐藏昵称后，带昵称的提示也会隐藏。</small>
+     <small id="wPrivacy" hidden>开启点歌结果后，昵称会显示 5 秒。</small>
      <small>放不下的歌仍在队列里。</small>
     </section>
     <section id="notePage" hidden>
@@ -275,7 +273,7 @@
  </div>
 </dialog>
 <dialog id="plus" aria-labelledby="plusTitle">
- <div class="bar"><div><h2 id="plusTitle">进阶设置</h2><small id="plusScope"></small></div><button data-close aria-label="关闭进阶设置"><svg class="ic"><use href="#omit"/></svg></button></div>
+ <div class="bar"><div><h2 id="plusTitle">进阶设置</h2><small id="plusScope"></small></div><button type="button" data-close aria-label="关闭进阶设置"><svg class="ic" aria-hidden="true"><use href="#closeDialog"/></svg></button></div>
  <div class="plusBody">
   <nav id="rail" aria-label="进阶功能">
    <button data-pro="access">点歌资格</button>
@@ -292,10 +290,10 @@
    <section id="guide" class="ppage" hidden>
     <div class="bar"><h3>怎么点歌？</h3><button class="soft" id="openIntro">启动提示</button></div>
     <p>先在补丁版 KA 里选「列表循环」，放一首歌。填房间号，点「连接弹幕」。</p>
-    <p>发「点歌 歌名」即可。指定歌手就发「点歌 歌名｜歌手」。点歌姬只选 KA 搜到的第一首。没搜到、歌手不对或不能播时会跳过，原因在「历史」里。</p>
-    <p>看到「点歌成功」就说明歌已排好。点歌姬会按顺序把歌设为 KA 的下一首，不会打断正在播的歌。</p>
-    <h3>怎么改顺序或撤回？</h3>
-    <p>点 ↑ 置顶，点 × 移除。观众发「我的点歌」查位置，发「取消点歌」撤回最近一首。已经加到 KA 的歌不能撤回。</p>
+    <p>发「点歌 歌名」即可。指定歌手就发「点歌 歌名｜歌手」。优先选歌名完全一样的第一首。没有同名歌时，按 KA 的第一条结果点。指定了歌手但没找到，就跳过。</p>
+    <p>点一首就搜一首，按顺序加到 KA 当前歌曲后面。看到「点歌成功」时，歌已经在 KA 的播放列表里了。</p>
+    <h3>怎么查排到哪了？</h3>
+    <p>发「我的点歌」查位置。歌曲按点歌顺序排进 KA。</p>
     <p>点「暂停收歌」后，观众暂时不能点歌，排好的歌照常播。</p>
    </section>
    <section id="access" class="ppage">
@@ -319,7 +317,7 @@
    </section>
    <section id="reply" class="ppage" hidden>
     <h3>直播间自动回复</h3>
-    <p class="sub">用「直播页」里登录的 B 站账号发弹幕，告诉观众点歌、查询、撤回和播放结果。</p>
+    <p class="sub">用「直播页」里登录的 B 站账号发弹幕，告诉观众点歌、查询和播放结果。</p>
     <label>最短发送间隔（秒）<input id="pReplyGap" type="number" min="10" max="120" required></label>
     <small>弹幕测试、刷新或断开连接后，需要重新开启。</small>
     <div class="signal" id="replyState"></div>
@@ -331,7 +329,7 @@
     <label class="check"><input id="pStandby" type="checkbox">没人排队时，循环播放备用歌单</label>
     <label>没人点歌时等多久（秒）<input id="pQuiet" type="number" min="10" max="600" required></label>
     <label>备用歌单 · 每行一首，最多 300 首<textarea id="pPlaylist" rows="6" placeholder="歌名、歌名｜歌手，或已登记的编号、酷狗链接" maxlength="24000"></textarea></label>
-    <small>等够上面的时间后，如果没人排队，就在当前歌曲还剩 8–35 秒时添加一首备用歌。已经加到 KA 的歌不会撤回。</small>
+    <small>等够上面的时间后，如果没人排队，就在当前歌曲还剩 8–35 秒时添加一首备用歌。</small>
    </section>
    <section id="catalogue" class="ppage" hidden>
     <h3>编号与酷狗分享链接</h3>
@@ -381,13 +379,6 @@
   </div>
  </div>
  <div class="bar" id="plusFoot"><span id="plusMsg" role="status"></span><button class="primary" id="savePlus">保存进阶设置</button></div>
-</dialog>
-<dialog id="versions">
- <div class="bar"><h2>选择歌曲版本</h2><button data-close>关闭</button></div>
- <p id="choiceTitle"></p>
- <p class="sub">选好后会检查 KA 能不能加这首歌，不会打断当前播放。</p>
- <div id="choiceRows"></div>
- <small>请在 2 分钟内选好，超时后重新搜索。</small>
 </dialog>
 <dialog id="listImport">
  <div class="bar"><h2>从 KA 导入备用歌单</h2><button data-close>关闭</button></div>

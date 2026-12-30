@@ -26,8 +26,37 @@ internal static partial class Checks {
         q.Feedback("模拟点歌结果");
         Assert(q.ResponseUntil>=start+5000&&q.ResponseUntil<=Environment.TickCount64+5000,
             "挂件点歌提示从收到反馈起显示 5 秒");
+        var live=new Line();live.Arm(true);
+        var background=new Media(true,true,new("背景","演示",190),15,190,"");
+        live.Observe(background,100);
+        live.Chat("778899","小明","点歌 Odd Dice","520",150);
+        var order=live.BeginWork(200)!;live.CommitHead(order);
+        var chosen=new ResultRow(new("Odd Dice","演示歌手",248),"Odd Dice");
+        live.Finish(order,background.Song,new(Delivery.Sent,"模拟",chosen.Song){Selected=chosen.Selection},300);
+        string Result()=>live.WidgetFeedback(Environment.TickCount64,false);
+        long end=live.ResponseUntil;
+        live.Chat("778899","小明","我的点歌","520",320);
+        Assert(Result()=="小明点歌成功：Odd Dice · 第 1 位"&&live.ResponseUntil==end&&live.Response.Contains("第1位")
+            &&live.WidgetFeedback(end-1,false)==Result()&&live.WidgetFeedback(end,false)=="",
+            "查询不挤掉带昵称的点歌结果，不延长五秒，提示不含 UID");
+        live.Rules=live.Rules with{Limit=1};
+        live.Chat("778890","小雨","点歌 Odd Dice","520",350);
+        Assert(Result()=="小雨点歌失败：这首歌已在队列里","队满时点同一首，优先说明已在队列里");
+        live.Chat("778890","小雨","点歌 别首","520",400);
+        Assert(Result()=="小雨点歌失败：队列已满","点别的歌时显示队满和点歌人");
+        live.Observe(new(true,true,chosen.Song,0,248,""),800);
+        Assert(Result()=="小雨点歌失败：队列已满","换歌不覆盖刚收到的点歌结果");
+        live.Chat("778890","小雨","点歌 Odd Dice","520",900);
+        Assert(Result()=="小雨点歌失败：这首歌正在播放","正在播放与排队重复分开提示");
+        live.Chat("778890","小雨","点歌 别首","520",950);
+        live.Finish(live.BeginWork(1000),chosen.Song,new(Delivery.NoMatch,"没有搜到歌曲"),1050);
+        Assert(Result()=="小雨点歌失败：没有搜到歌曲","搜索失败提示保留点歌人");
+        live.SetReceive(false);live.Chat("778890","小雨","点歌 其他","520",1100);
+        Assert(Result()=="小雨点歌失败：暂不收歌","暂停收歌有明确反馈");
         var safe=style with{Names=false,Artist=false,Rows=1,Hint=false,Numbers=false};
         var media=new Media(true,true,new("标题","模拟歌手",200),60,200,"");
+        using var muted=JsonDocument.Parse(safe.PublicState(new(Feedback:false),media,"",Result(),null,0,[],true,Result()));
+        Assert(muted.RootElement.GetProperty("feedback").GetString()=="","关闭点歌结果后不发布昵称和结果");
         var json=safe.PublicState(new(Alias:"试听"),media,"测试昵称","测试昵称 · 已排队",null,2,
             [new(78,"第一曲","甲乙丙"),new(79,"第二曲","丁戊己")]);
         using var doc=JsonDocument.Parse(json);
@@ -36,7 +65,7 @@ internal static partial class Checks {
             data.GetProperty("current").GetProperty("artist").GetString()==""&&data.GetProperty("items")[0].GetProperty("from").GetString()==""&&
             data.GetProperty("feedback").GetString()==""&&data.GetProperty("from").GetString()==""&&
             data.GetProperty("widget").GetProperty("hintText").GetString()==""&&data.GetProperty("alias").GetString()=="",
-            "隐藏项从只读数据源移除：昵称、带昵称的反馈、歌手、提示、额外队列行和编号");
+            "隐藏项从只读数据源移除：昵称、普通查询消息、歌手、提示、额外队列行和编号");
     }
     static async Task CheckProgressPreview(CoreWebView2 web){
         Assert(await web.ExecuteScriptAsync("""
@@ -195,11 +224,11 @@ internal static partial class Checks {
                     if(!q('title').classList.contains('moving'))return fail('long title');
                     const title=q('title').getBoundingClientRect(),artist=q('detail').getBoundingClientRect(),note=q('response').getBoundingClientRect();
                     if(title.width<=0||artist.width<=0||title.right>artist.left+1||Math.abs(title.top+title.bottom-artist.top-artist.bottom)>2)return fail('artist');
-                    const showing=i!==1&&drawn.capacity>0,first=q('songs').firstElementChild;
-                    if(q('response').hidden===showing||!!q('response').textContent!==showing)return fail('privacy');
-                    if(first&&(first.offsetHeight===0)!==showing)return fail('first visibility');
-                    if(showing){
-                      if(note.width<=0||note.top<title.bottom-1||note.right>r.right+1||note.bottom>r.bottom+1)return fail('note');
+                    const first=q('songs').firstElementChild;
+                    if(!q('response').offsetHeight||q('response').textContent!==data.feedback)return fail('missing feedback');
+                    if(first&&first.offsetHeight)return fail('first visibility');
+                    if(note.width<=0||note.top<title.bottom-1||note.right>r.right+1||note.bottom>r.bottom+1)return fail('note');
+                    if(first){
                       const second=first.nextElementSibling,secondTop=second?.getBoundingClientRect().top;
                       live.draw({...state,feedback:''});
                       const restored=first.getBoundingClientRect();
@@ -282,6 +311,20 @@ internal static partial class Checks {
         await WaitFor("root.getElementById('elapsed').textContent==='00:50'&&root.getElementById('duration').textContent==='03:20'&&"+
             "root.getElementById('track').clientWidth>200&&root.getElementById('track').getAttribute('aria-valuenow')==='25.00'",
             "本机浏览器源显示歌曲已播时间、总时长和进度");
+        var compact=style with{Height=200,Scale=145,Status=false,Numbers=false,Next=true,Opacity=0};
+        string Named(string text,string next)=>compact.PublicState(new(),now,"当前观众",text,null,1,[new(42,next,"其他观众")],true,text);
+        output.Publish(Named("小明点歌成功：Odd Dice · 第 1 位","示例 A"),true);
+        await WaitFor("""
+            root.getElementById('response').textContent==='小明点歌成功：Odd Dice · 第 1 位'&&
+            root.getElementById('response').offsetHeight>0&&!root.getElementById('by').textContent&&
+            !root.getElementById('songs').textContent.includes('其他观众')&&!root.getElementById('songs').firstElementChild.offsetHeight
+            ""","480 × 200、145% 字号、隐藏队列昵称：成功提示带点歌人、歌名和排位");
+        output.Publish(Named("小雨点歌失败：队列已满","示例 B"),feedbackChanged:true);
+        await WaitFor("root.getElementById('response').textContent==='小雨点歌失败：队列已满'&&!root.getElementById('songs').firstElementChild.offsetHeight",
+            "同一个位置显示新点歌人和失败原因");
+        output.Publish(Named("","示例 B"),feedbackChanged:true);
+        await WaitFor("root.getElementById('response').hidden&&root.getElementById('songs').firstElementChild.offsetHeight>0&&root.getElementById('songs').textContent.includes('示例 B')",
+            "恢复最新的下一首，不显示待播昵称");
         output.Publish(Render(style with{Names=true}),true);
         await WaitFor("""
             root.getElementById('response').textContent==='测试用户已点歌'&&
@@ -371,7 +414,7 @@ internal static partial class Checks {
             "接收挂件实际尺寸回执并提示网页源偏小");
         await expect("$('wThemes').children[2].click();$('wContent').click();document.querySelector('[data-w=names]').click();"+
             "$('wRows').value=5;$('wRows').dispatchEvent(new Event('input',{bubbles:true}));$('wReal').click()",
-            "!$('wApply').disabled&&document.querySelector('[data-w=feedback]').disabled&&$('widgetView').shadowRoot.getElementById('songs').textContent.includes('离线订单')",
+            "!$('wApply').disabled&&!document.querySelector('[data-w=feedback]').disabled&&$('widgetView').shadowRoot.getElementById('songs').textContent.includes('离线订单')",
             "预览当前订单与匿名模式，修改仅限草稿");
         using(var snapshot=JsonDocument.Parse(await http.GetStringAsync(Output.Url+"state"))){
             Assert(snapshot.RootElement.GetProperty("widget").GetProperty("rows").GetInt32()==3&&
@@ -398,7 +441,7 @@ internal static partial class Checks {
                 data.GetProperty("feedback").GetString()==""&&reloaded.Plus.Widget is {Rows:5,Names:false,Progress:false,Opacity:0,Height:400}&&
                 reloaded.Plus.Widget.HintText.Contains("\n{收歌状态}")&&data.GetProperty("widget").GetProperty("hintText").GetString()==reloaded.Plus.Widget.HintText&&
                 reloaded.List.Single().Text=="离线订单"&&!reloaded.Auto&&reloaded.Rules.DenySongs=="不可加入",
-                "挂件设置写回存档，匿名化输出，不改队列、自动排队和点歌限制");
+                "挂件设置写回存档，隐藏待播昵称，提示到时清空，不改队列、自动排队和点歌限制");
         }
         await expect("$('wCancel').click();$('output').click();$('wReset').click()","$('wRows').value==='3'&&last.widget.rows===5&&!$('wApply').disabled",
             "恢复默认也需手动保存");

@@ -1,4 +1,4 @@
-// KA Music 5.2.11 bridge v1. Keep this file identical in both builds.
+// KA Music 5.2.11 bridge v2. Keep this file identical in both builds.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -12,15 +12,18 @@ using System.Threading.Tasks;
 namespace KaBridge;
 
 internal sealed record Request(string Action, string? Query = null, Guid Token = default,
-    Guid Expected = default, int Version = 1);
+    Guid Expected = default, Guid Order = default, Guid After = default, int Version = 2);
 
 internal sealed record TrackInfo(string Title, string Artist, string Album, int Seconds,
     long SongId, Guid Token = default, bool Available = true);
 
-internal sealed record Snapshot(Guid Entry, bool Playing, double Position, double Total,
-    TrackInfo? Song, string Problem = "");
+internal sealed record Receipt(Guid Order, Guid Entry, long SongId, string Title = "", string Artist = "", int Seconds = 0);
 
-internal sealed record Reply(string Code, TrackInfo[]? Items = null, Snapshot? State = null, int Version = 1);
+internal sealed record Snapshot(Guid Entry, bool Playing, double Position, double Total,
+    TrackInfo? Song, string Problem = "", Receipt[]? Pending = null, Receipt? Current = null, Receipt? Removed = null);
+
+internal sealed record Reply(string Code, TrackInfo[]? Items = null, Snapshot? State = null, int Version = 2,
+    Guid Inserted = default, long SongId = 0, Receipt? Removed = null);
 
 [JsonSerializable(typeof(Request))]
 [JsonSerializable(typeof(Reply))]
@@ -34,7 +37,7 @@ internal static class Wire
         get
         {
             using var self = Process.GetCurrentProcess();
-            return "KA.Bili.Request.v1." + self.SessionId;
+            return "KA.Bili.Request.v2." + self.SessionId;
         }
     }
 

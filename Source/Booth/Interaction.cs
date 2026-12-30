@@ -188,7 +188,7 @@ internal sealed partial class Bili {
         wire=true;lastWire=Environment.TickCount64;witnessed=0;SignalWarning="";
         if(x.Text.StartsWith("【回】",StringComparison.Ordinal))return;
         Fresh=true;LastText=DateTime.Now.ToString("HH:mm:ss");lastBeat=Environment.TickCount64;Received++;
-        if(!Regex.IsMatch(x.Text,"^(?:[!！#＃]?点歌|我的点歌|取消点歌|撤回点歌|查歌|查询点歌|暂停收歌|恢复收歌|暂停送歌|移除|置顶|下一首|切歌)")&&
+        if(!Regex.IsMatch(x.Text,"^(?:[!！#＃]?点歌|我的点歌|查歌|查询点歌|暂停收歌|恢复收歌|暂停送歌|下一首|切歌)")&&
            (alias==""||!x.Text.StartsWith(alias,StringComparison.Ordinal)))return;
         CurrentProof=x.Proof;
         try{Accept(JsonSerializer.Serialize(new{kaWatch="song",uid=x.Uid,name=x.Name,text=x.Text,id=x.Id}),true);}

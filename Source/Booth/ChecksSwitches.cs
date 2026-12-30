@@ -68,8 +68,8 @@ internal static partial class Checks {
         Assert(!g.Features.Gated&&g.Chat("13","乙","点歌 测试丙","403",20)==null&&g.Count==1,
             "没有送礼的观众也能直接点歌");
         g.Chat("13","乙","撤回点歌","403",22);
-        Assert(g.Plus.Stats.Accepted==0&&g.Plus.Stats.Dropped==0&&g.ActiveRun?.Stats is {Accepted:1,Dropped:1},
-            "关闭累计统计仍可撤回并记录本场");
+        Assert(g.Plus.Stats.Accepted==0&&g.Plus.Stats.Dropped==0&&g.ActiveRun?.Stats is {Accepted:1,Dropped:0}&&g.Count==1,
+            "关闭累计统计仍记录本场，旧撤歌指令无效");
         shelf.Save(g);g=shelf.Load("403",new());
         g.Configure(rate with{TrackTotals=true});g.Gift(pausedGift);g.Gift(new("C","12","甲","测试花",1,"31"));
         g.Chat("12","甲","点歌 测试丁","403",24);

@@ -144,7 +144,7 @@ const widgetEditor=(()=>{
    if(!modal.open||!last||last.scope!==scope)return;
    const {feedback,...widget}=read(),m=last.media;
    const data=mode==='wDemo'?demo:mode==='wIdle'?{items:[],count:0}:{title:m.song?.title||'',current:m.song,playing:m.playing,position:m.position,total:m.total,
-     from:last.show.from,items:last.items,count:last.items.length,feedback:last.show.feedback};
+     from:last.show.from,items:last.items,count:last.items.length,feedback:widget.names?last.show.feedback:last.show.resultFeedback};
    const result=renderer.draw({...data,widget,feedbackEnabled:feedback,alias:last.rules.alias||'点歌',accepting:last.receiving});
    source=result;place();
    txt('wSize',result.width+' × '+result.height);
@@ -159,7 +159,6 @@ const widgetEditor=(()=>{
  function change(){
    const draft=read(),dirty=JSON.stringify(draft)!==initial;
    $('wApply').disabled=saving||!dirty;
-   fields.feedback.disabled=!draft.names;
    fields.emptyText.title='点「空闲」预览这个标题';
    fields.numbers.disabled=fields.next.disabled=!draft.rows;
    fields.hintText.disabled=!draft.hint;
@@ -194,7 +193,7 @@ const widgetEditor=(()=>{
    mode=id;
    clearTimeout(demoTimer);
    if(mode==='wDemo'){
-     demo.feedback='点歌成功：晚风 · 小夏（云朵，第 8 位）';
+     demo.feedback='云朵点歌成功：晚风 · 第 8 位';
      demoTimer=setTimeout(()=>{demo.feedback='';refresh();},/* FEEDBACK_MS */);
    }
    for(const tab of ['wDemo','wReal','wIdle'])$(tab).setAttribute('aria-pressed',String(tab===mode));

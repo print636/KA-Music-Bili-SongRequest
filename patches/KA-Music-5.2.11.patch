@@ -37,10 +37,10 @@ index 6b0eba7..8dda81f 100644
          {
 diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeHost.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeHost.cs
 new file mode 100644
-index 0000000..799d931
+index 0000000..58761e0
 --- /dev/null
 +++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeHost.cs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,172 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO.Pipes;
@@ -56,7 +56,7 @@ index 0000000..799d931
 +    Task<T[]> Find(string query, CancellationToken ct);
 +    TrackInfo Describe(T song);
 +    Task<Reply> Read(bool queue, CancellationToken ct);
-+    Task<Reply> Control(string action, T? song, Guid expected, CancellationToken ct);
++    Task<Reply> Control(string action, T? song, Guid expected, CancellationToken ct, Guid order = default, Guid after = default);
 +}
 +
 +internal sealed class BridgeHost<T>(string pipeName, IPlayer<T> player) : IDisposable where T : class
@@ -66,6 +66,23 @@ index 0000000..799d931
 +    private readonly SemaphoreSlim _slots = new(6, 6);
 +    private readonly Dictionary<Guid, (T Song, long Expires)> _cache = new();
 +    private readonly Queue<Guid> _order = new();
++
++    // Keep only selected rows separately. Normal searches cannot evict a queued pick.
++    // Reusing a pick issues a new single-use insertion token, never a raw track.
++    private readonly Dictionary<Guid, (T Song, long Expires)> _picks = new();
++    private readonly Queue<Guid> _pickOrder = new();
++    private readonly SemaphoreSlim _outstanding = new(2, 2);
++    internal int SearchTimeoutMs { get; init; } = 12000;
++    private Guid Issue(T item, bool keep)
++    {
++        var key = Guid.NewGuid();
++        var cache = keep ? _picks : _cache;
++        var fifo = keep ? _pickOrder : _order;
++        cache.Add(key, (item, Environment.TickCount64 + (keep ? 86400000 : 120000)));
++        fifo.Enqueue(key);
++        if (fifo.Count > (keep ? 2048 : 900)) cache.Remove(fifo.Dequeue());
++        return key;
++    }
 +
 +    public void Start() => _ = Task.Run(Listen);
 +    public void Dispose() => _stop.Cancel();
@@ -106,11 +123,16 @@ index 0000000..799d931
 +            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
 +            deadline.CancelAfter(2000);
 +            var cmd = await Wire.Read(pipe, WireJson.Default.Request, 2048, deadline.Token);
-+            deadline.CancelAfter(cmd.Action == "search" ? 12000 : 3500);
++            deadline.CancelAfter(cmd.Action == "search" ? SearchTimeoutMs : 3500);
 +            Reply reply;
 +            try { reply = await Handle(cmd, deadline.Token); }
++            catch (OperationCanceledException) when (cmd.Action == "search" && !stop.IsCancellationRequested)
++            { reply = new("timeout"); }
 +            catch { reply = new(cmd.Action == "search" ? "search-failed" : "unknown"); }
-+            await Wire.Write(pipe, reply, WireJson.Default.Reply, 512 * 1024, deadline.Token);
++            // A timed-out operation cannot use its cancelled token to send the error.
++            using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
++            write.CancelAfter(1000);
++            await Wire.Write(pipe, reply, WireJson.Default.Reply, 512 * 1024, write.Token);
 +        }
 +        catch { /* Malformed frame, cancellation or a disconnected client. Never retry a write. */ }
 +        finally { pipe.Dispose(); _slots.Release(); }
@@ -118,7 +140,7 @@ index 0000000..799d931
 +
 +    private async Task<Reply> Handle(Request cmd, CancellationToken ct)
 +    {
-+        if (cmd.Version != 1) return new("version");
++        if (cmd.Version != 2) return new("version");
 +        switch (cmd.Action)
 +        {
 +            case "status":
@@ -127,6 +149,18 @@ index 0000000..799d931
 +            case "toggle":
 +            case "skip":
 +                return await player.Control(cmd.Action, null, Guid.Empty, ct);
++            case "keep":
++            case "reuse":
++            {
++                lock (_cache)
++                {
++                    bool keep = cmd.Action == "keep";
++                    var source = keep ? _cache : _picks;
++                    if (!source.TryGetValue(cmd.Token, out var hit) || hit.Expires <= Environment.TickCount64)
++                        return new("expired");
++                    return new("ok", [player.Describe(hit.Song) with { Token = Issue(hit.Song, keep) }]);
++                }
++            }
 +            case "search":
 +            {
 +                string query = cmd.Query?.Trim() ?? "";
@@ -135,24 +169,33 @@ index 0000000..799d931
 +                if (!await _search.WaitAsync(0, ct)) return new("busy");
 +                try
 +                {
-+                    var hits = await player.Find(query, ct);
++                    // Upstream search has no cancellation parameter. Bound late work as
++                    // well as the wait, and never publish a result after the deadline.
++                    if (!_outstanding.Wait(0)) return new("busy");
++                    Task<T[]> work;
++                    try { work = player.Find(query, ct); }
++                    catch { _outstanding.Release(); throw; }
++                    _ = work.ContinueWith(done => {
++                        if (done.IsFaulted) _ = done.Exception;
++                        _outstanding.Release();
++                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
++                    var hits = await work.WaitAsync(ct);
 +                    ct.ThrowIfCancellationRequested();
 +                    var rows = new TrackInfo[Math.Min(hits.Length, 30)];
 +                    lock (_cache)
 +                    {
 +                        for (int i = 0; i < rows.Length; i++)
 +                        {
-+                            Guid token = Guid.NewGuid();
-+                            rows[i] = player.Describe(hits[i]) with { Token = token };
-+                            _cache.Add(token, (hits[i], Environment.TickCount64 + 120000));
-+                            _order.Enqueue(token);
-+                            if (_order.Count > 900) _cache.Remove(_order.Dequeue());
++                            rows[i] = player.Describe(hits[i]) with { Token = Issue(hits[i], false) };
 +                        }
 +                    }
 +                    return new("ok", rows);
 +                }
 +                finally { _search.Release(); }
 +            }
++            case "remove":
++                if (cmd.Expected == Guid.Empty || cmd.Order == Guid.Empty) return new("invalid");
++                return await player.Control(cmd.Action, null, cmd.Expected, ct, cmd.Order);
 +            case "next":
 +            {
 +                if (cmd.Expected == Guid.Empty || cmd.Token == Guid.Empty) return new("invalid");
@@ -164,7 +207,7 @@ index 0000000..799d931
 +                    item = hit.Song;
 +                }
 +                if (!player.Describe(item).Available) return new("unavailable");
-+                return await player.Control(cmd.Action, item, cmd.Expected, ct);
++                return await player.Control(cmd.Action, item, cmd.Expected, ct, cmd.Order, cmd.After);
 +            }
 +            default: return new("invalid");
 +        }
@@ -172,12 +215,15 @@ index 0000000..799d931
 +}
 diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeInsert.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeInsert.cs
 new file mode 100644
-index 0000000..b08c460
+index 0000000..971d255
 --- /dev/null
 +++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeInsert.cs
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,209 @@
 +using System;
++using System.Collections.Generic;
 +using System.Threading;
++using System.IO;
++using System.Text.Json;
 +using KaMusic.Core.Playback;
 +
 +namespace KaBridge;
@@ -185,42 +231,210 @@ index 0000000..b08c460
 +// Called only by the UI dispatcher. Tests use the real KA queue with synthetic entries.
 +internal sealed class BridgeInsert
 +{
-+    private Guid _lastParent;
-+    private Guid _lastInserted;
++    private PlaybackQueue? _observed;
++    private readonly List<Receipt> _waiting = new();
++    private readonly HashSet<Guid> _known = new();
++    private readonly Queue<Guid> _recent = new();
++    public Receipt? Current { get; private set; }
++    public Receipt? Removed { get; private set; }
++    public Receipt[] Pending => _waiting.ToArray();
++
++    // Only the startup cache path calls Restore. No IPC action can claim
++    // arbitrary songs already in the user's queue.
++    internal static Receipt[] ReadSaved(string root)
++    {
++        try
++        {
++            var last = Path.Combine(root, "last.txt");
++            string scope = File.Exists(last) ? File.ReadAllText(last).Trim() : "local";
++            if (scope != "local" && (scope.Length is 0 or > 18 || scope[0] == '0' ||
++                !long.TryParse(scope, out var n) || n.ToString() != scope || n < 1)) return [];
++            using var file = File.OpenRead(Path.Combine(root, scope + ".json"));
++            if (file.Length > 8388608) return [];
++            using var doc = JsonDocument.Parse(file);
++            var data = doc.RootElement;
++            if (data.GetProperty("scope").GetString() != scope || data.GetProperty("busy").GetInt32() != 0 ||
++                data.GetProperty("held").GetArrayLength() != 0 || data.GetProperty("sent").ValueKind != JsonValueKind.Object)
++                return [];
++            var receipts = new List<Receipt>();
++            void Add(JsonElement slot)
++            {
++                var item = slot.GetProperty("item");
++                var song = item.GetProperty("found");
++                var entry = slot.GetProperty("entry").GetGuid();
++                if (entry == Guid.Empty || receipts.Count > 0 && slot.GetProperty("parent").GetGuid() != receipts[^1].Entry)
++                    throw new InvalidDataException();
++                receipts.Add(new(item.GetProperty("order").GetGuid(), entry, song.GetProperty("songId").GetInt64(),
++                    song.GetProperty("title").GetString() ?? "", song.GetProperty("artist").GetString() ?? "",
++                    song.GetProperty("seconds").GetInt32()));
++            }
++            Add(data.GetProperty("sent"));
++            if (data.TryGetProperty("following", out var rest) && rest.ValueKind != JsonValueKind.Null)
++            {
++                if (rest.GetArrayLength() > 299) return [];
++                foreach (var slot in rest.EnumerateArray()) Add(slot);
++            }
++            return receipts.ToArray();
++        }
++        catch { return []; } // No app, unreadable snapshot, or a legacy order: leave KA alone.
++    }
++
++    internal bool Restore(PlaybackQueue queue, Receipt[] saved)
++    {
++        if (_observed != null || saved.Length is 0 or > 300 || queue.CurrentEntry == null ||
++            queue.CurrentIndex < 0 || queue.CurrentIndex + saved.Length >= queue.Count) return false;
++        var unique = new HashSet<long>();
++        var repeated = new HashSet<long>();
++        foreach (var e in queue.Entries)
++            if (!unique.Add(e.Track.AlbumAudioId)) repeated.Add(e.Track.AlbumAudioId);
++        var orders = new HashSet<Guid>();
++        var restored = new List<Receipt>();
++        for (int i = 0; i < saved.Length; ++i)
++        {
++            var old = saved[i];
++            var entry = queue.Entries[queue.CurrentIndex + 1 + i];
++            var track = entry.Track;
++            if (old.Order == Guid.Empty || !orders.Add(old.Order) || old.SongId <= 0 ||
++                old.SongId != track.AlbumAudioId || repeated.Contains(old.SongId) ||
++                old.Title.Length == 0 || old.Title != track.DisplayTitle || old.Artist != track.Singer ||
++                old.Seconds <= 0 || Math.Abs(old.Seconds - track.DurationSeconds) > 2) return false;
++            restored.Add(old with { Entry = entry.Id });
++        }
++        _observed = queue;
++        queue.Changed += Changed;
++        _waiting.AddRange(restored);
++        foreach (var r in restored) { _known.Add(r.Order); _recent.Enqueue(r.Order); }
++        return true;
++    }
++
++    // Track actual changes, even if A -> B -> A happens between status polls.
++    private void Changed(PlaybackQueueChange change)
++    {
++        if (_observed == null) return;
++        var id = _observed.CurrentEntry?.Id;
++        if (Current?.Entry != id) Current = null;
++        int played = _waiting.FindIndex(x => x.Entry == id);
++        if (played >= 0)
++        {
++            Current = _waiting[played];
++            _waiting.RemoveRange(0, played + 1);
++        }
++        // A manual skip or a replaced playlist must not leave a permanent tail lock.
++        // Keep only a contiguous block that is still ahead of the playing item.
++        if (change.Kind is PlaybackQueueChangeKind.Remove or PlaybackQueueChangeKind.Reset)
++            _waiting.RemoveAll(x => _observed.IndexOfEntry(x.Entry) < 0);
++        int start = _observed.CurrentIndex + 1;
++        for (int i=0; i<_waiting.Count; i++)
++        {
++            if (start+i<_observed.Count && _observed.Entries[start+i].Id==_waiting[i].Entry) continue;
++            _waiting.RemoveRange(i, _waiting.Count-i);
++            break;
++        }
++    }
++
++    internal static PlaybackQueueEntry Resolve(PlaybackQueue queue, long songId,
++        Func<PlaybackQueueEntry?> fallback, Func<PlaybackQueueEntry> create)
++    {
++        if (songId <= 0) return fallback() ?? create();
++        foreach (var candidate in queue.Entries)
++            if (candidate.Track.AlbumAudioId == songId) return candidate;
++        return create();
++    }
++
++    // Expected is the target entry, never a track ID or a mutable list index.
++    // Check ownership and remove on the same dispatcher turn.
++    public Reply Remove(PlaybackQueue queue, Guid order, Guid entry, Func<Guid,bool> remove, CancellationToken ct)
++    {
++        if (queue != _observed || entry == Guid.Empty || order == Guid.Empty) return new("changed");
++        if (Removed is Receipt done && done.Order == order && done.Entry == entry)
++            return new("ok", Removed: done);
++        if (queue.CurrentEntry?.Id == entry) return new("playing");
++        int i = _waiting.FindIndex(x => x.Order == order && x.Entry == entry);
++        if (i < 0 || queue.CurrentIndex < 0 || queue.IndexOfEntry(entry) != queue.CurrentIndex + 1 + i)
++            return new("changed");
++        var target = _waiting[i];
++        ct.ThrowIfCancellationRequested();
++        if (!remove(entry) || queue.IndexOfEntry(entry) >= 0) return new("unknown");
++        // Queue.Changed also reconciles the other receipts synchronously.
++        _waiting.Remove(target);
++        Removed = target;
++        return new("ok", Removed: target);
++    }
 +
 +    public Reply Next(PlaybackQueue queue, Snapshot state, Guid expected, long songId,
-+        Func<PlaybackQueueEntry> resolve, Func<PlaybackQueueEntry, PlaybackQueueEntry?> insert, CancellationToken ct)
++        Func<PlaybackQueueEntry> resolve, Func<PlaybackQueueEntry, PlaybackQueueEntry?> insert, CancellationToken ct, Guid order = default, Guid after = default,
++        Action<PlaybackQueueEntry>? append = null, Func<int,int,bool>? move = null)
 +    {
++        if (_observed != queue)
++        {
++            if (_observed != null) _observed.Changed -= Changed;
++            _observed = queue;
++            queue.Changed += Changed;
++            _waiting.Clear(); Current = Removed = null; _known.Clear(); _recent.Clear();
++        }
 +        if (state.Problem.Length != 0) return new("mode");
 +        if (!state.Playing || state.Song == null || expected == Guid.Empty || state.Entry != expected ||
 +            queue.CurrentEntry?.Id != expected || (state.Total > 0 && state.Total - state.Position <= 1))
 +            return new("changed");
 +
-+        // A second insert behind the same playing entry would reverse the request order.
-+        int index = queue.CurrentIndex + 1;
-+        if (_lastParent == expected && index < queue.Count && queue.Entries[index].Id == _lastInserted)
-+            return new("occupied");
++        // The caller must know the last acknowledged entry; never insert ahead
++        // of it, and do not silently override an external queue edit.
++        if (order != Guid.Empty && _known.Contains(order)) return new("already");
++        if ((_waiting.Count == 0 ? Guid.Empty : _waiting[^1].Entry) != after) return new("occupied");
++        if (_waiting.Count >= 300) return new("full");
++        for (int i = 0; i < _waiting.Count; ++i)
++        {
++            int pos = queue.CurrentIndex + 1 + i;
++            if (pos >= queue.Count || queue.Entries[pos].Id != _waiting[i].Entry) return new("occupied");
++            if (songId > 0 && _waiting[i].SongId == songId) return new("duplicate");
++        }
 +        if (songId > 0 && songId == state.Song.SongId) return new("duplicate");
 +
 +        var entry = resolve();
++        if (songId > 0 && entry.Track.AlbumAudioId != songId) return new("unavailable");
 +        if (entry.Id == expected) return new("duplicate");
 +        ct.ThrowIfCancellationRequested();
-+        var added = insert(entry);
-+        if (added?.Id != entry.Id || queue.CurrentEntry?.Id != expected ||
-+            index >= queue.Count || queue.Entries[index].Id != entry.Id)
-+            return new("unknown");
-+        _lastParent = expected;
-+        _lastInserted = entry.Id;
-+        return new("ok");
++        if (_waiting.Exists(x => x.Entry == entry.Id)) return new("duplicate");
++        if (after == Guid.Empty)
++        {
++            if (insert(entry)?.Id != entry.Id) return new("unknown");
++        }
++        else
++        {
++            if (move == null || append == null) return new("invalid");
++            int source = queue.IndexOfEntry(entry.Id);
++            if (source < 0)
++            {
++                append(entry);
++                source = queue.IndexOfEntry(entry.Id);
++            }
++            int anchor = queue.IndexOfEntry(after);
++            if (source < 0 || anchor < 0) return new("unknown");
++            // Moving an earlier entry also shifts the anchor one place left.
++            int dest = source < anchor ? anchor : anchor + 1;
++            if (source != dest && !move(source, dest)) return new("unknown");
++        }
++        int index = queue.CurrentIndex + 1 + _waiting.Count;
++        if (queue.CurrentEntry?.Id != expected || index >= queue.Count || queue.Entries[index].Id != entry.Id ||
++            (songId > 0 && queue.Entries[index].Track.AlbumAudioId != songId)) return new("unknown");
++        _waiting.Add(new(order, entry.Id, entry.Track.AlbumAudioId, entry.Track.Name,
++            entry.Track.Singer, (int)Math.Round(entry.Track.DurationSeconds)));
++        if (order != Guid.Empty)
++        {
++            _known.Add(order);
++            _recent.Enqueue(order);
++            if (_recent.Count > 2048) _known.Remove(_recent.Dequeue());
++        }
++        return new("ok", Inserted: entry.Id, SongId: entry.Track.AlbumAudioId);
 +    }
 +}
 diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeWire.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeWire.cs
 new file mode 100644
-index 0000000..6469293
+index 0000000..1a6708c
 --- /dev/null
 +++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeWire.cs
-@@ -0,0 +1,62 @@
-+// KA Music 5.2.11 bridge v1. Keep this file identical in both builds.
+@@ -0,0 +1,65 @@
++// KA Music 5.2.11 bridge v2. Keep this file identical in both builds.
 +using System;
 +using System.Diagnostics;
 +using System.IO;
@@ -234,15 +448,18 @@ index 0000000..6469293
 +namespace KaBridge;
 +
 +internal sealed record Request(string Action, string? Query = null, Guid Token = default,
-+    Guid Expected = default, int Version = 1);
++    Guid Expected = default, Guid Order = default, Guid After = default, int Version = 2);
 +
 +internal sealed record TrackInfo(string Title, string Artist, string Album, int Seconds,
 +    long SongId, Guid Token = default, bool Available = true);
 +
-+internal sealed record Snapshot(Guid Entry, bool Playing, double Position, double Total,
-+    TrackInfo? Song, string Problem = "");
++internal sealed record Receipt(Guid Order, Guid Entry, long SongId, string Title = "", string Artist = "", int Seconds = 0);
 +
-+internal sealed record Reply(string Code, TrackInfo[]? Items = null, Snapshot? State = null, int Version = 1);
++internal sealed record Snapshot(Guid Entry, bool Playing, double Position, double Total,
++    TrackInfo? Song, string Problem = "", Receipt[]? Pending = null, Receipt? Current = null, Receipt? Removed = null);
++
++internal sealed record Reply(string Code, TrackInfo[]? Items = null, Snapshot? State = null, int Version = 2,
++    Guid Inserted = default, long SongId = 0, Receipt? Removed = null);
 +
 +[JsonSerializable(typeof(Request))]
 +[JsonSerializable(typeof(Reply))]
@@ -256,7 +473,7 @@ index 0000000..6469293
 +        get
 +        {
 +            using var self = Process.GetCurrentProcess();
-+            return "KA.Bili.Request.v1." + self.SessionId;
++            return "KA.Bili.Request.v2." + self.SessionId;
 +        }
 +    }
 +
@@ -284,10 +501,10 @@ index 0000000..6469293
 +}
 diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/RequestAdapter.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/RequestAdapter.cs
 new file mode 100644
-index 0000000..e8ab63a
+index 0000000..418757d
 --- /dev/null
 +++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/RequestAdapter.cs
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,90 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Linq;
@@ -312,6 +529,11 @@ index 0000000..e8ab63a
 +
 +public partial class PlayerViewModel
 +{
++    private readonly BridgeInsert _requestInsert = new();
++
++    private static Receipt[] LoadRequestReceipts() => BridgeInsert.ReadSaved(System.IO.Path.Combine(
++        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KADeskSong", "Queues-v02"));
++
 +    public IDisposable StartSongRequests(SearchViewModel search)
 +    {
 +        var host = new BridgeHost<SongItem>(Wire.Name, new RequestAdapter(this, search));
@@ -321,7 +543,7 @@ index 0000000..e8ab63a
 +
 +    private sealed class RequestAdapter(PlayerViewModel vm, SearchViewModel search) : IPlayer<SongItem>
 +    {
-+        private readonly BridgeInsert _insert = new();
++        private readonly BridgeInsert _insert = vm._requestInsert;
 +
 +        public Task<SongItem[]> Find(string query, CancellationToken ct) =>
 +            search.LookupRequests(query, ct);
@@ -338,7 +560,7 @@ index 0000000..e8ab63a
 +                ? "请在 KA 退出私人 FM，选择列表循环" : "";
 +            return new(entry?.Id ?? Guid.Empty, vm.IsPlayingAudio && vm._engine.IsPlaying,
 +                Math.Max(0, vm.ReadAuthoritativePositionSeconds()), Math.Max(0, vm.TotalDurationSeconds),
-+                song == null ? null : Describe(song), problem);
++                song == null ? null : Describe(song), problem, _insert.Pending, _insert.Current, _insert.Removed);
 +        }
 +
 +        public async Task<Reply> Read(bool queue, CancellationToken ct) =>
@@ -348,7 +570,7 @@ index 0000000..e8ab63a
 +                return new Reply("ok", queue ? vm.PlaybackQueue.Take(300).Select(Describe).ToArray() : null, State());
 +            });
 +
-+        public async Task<Reply> Control(string action, SongItem? song, Guid expected, CancellationToken ct)
++        public async Task<Reply> Control(string action, SongItem? song, Guid expected, CancellationToken ct, Guid order = default, Guid after = default)
 +        {
 +            Task? skip = null;
 +            Reply reply = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -357,14 +579,39 @@ index 0000000..e8ab63a
 +                var commands = (IPlaybackCommands)vm;
 +                if (action == "toggle") { commands.TogglePlayPause(); return new Reply("ok"); }
 +                if (action == "skip") { skip = commands.PlayNextAsync(); return new Reply("ok"); }
++                if (action == "remove")
++                    return _insert.Remove(vm._engine.Queue, order, expected,
++                        id => vm._engine.RemoveEntryFromQueue(id, allowRemovingCurrent: false), ct);
 +                if (action != "next" || song == null) return new Reply("invalid");
 +
 +                return _insert.Next(vm._engine.Queue, State(), expected, song.AlbumAudioId,
-+                    () => vm._queueManager.TryFindExistingEntry(song) ?? vm._queueManager.GetOrCreateEntry(song),
-+                    vm._engine.AddEntryToNext, ct);
++                    () => BridgeInsert.Resolve(vm._engine.Queue, song.AlbumAudioId,
++                        () => vm._queueManager.TryFindExistingEntry(song), () => vm._queueManager.GetOrCreateEntry(song)),
++                    vm._engine.AddEntryToNext, ct, order, after,
++                    entry => vm._engine.AddEntriesToEnd([entry]), vm._engine.MoveQueueItem);
 +            });
 +            if (skip != null) await skip.ConfigureAwait(false);
 +            return reply;
 +        }
 +    }
 +}
+diff --git a/src/Libraries/KaMusic.AvaloniaCore/ViewModels/PlayerViewModel.Queue.cs b/src/Libraries/KaMusic.AvaloniaCore/ViewModels/PlayerViewModel.Queue.cs
+index dd6bb48..6e476eb 100644
+--- a/src/Libraries/KaMusic.AvaloniaCore/ViewModels/PlayerViewModel.Queue.cs
++++ b/src/Libraries/KaMusic.AvaloniaCore/ViewModels/PlayerViewModel.Queue.cs
+@@ -394,6 +394,7 @@ public partial class PlayerViewModel
+         if (snapshot is not { Tracks.Count: > 0 })
+             return;
+ 
++        var savedRequests = await Task.Run(LoadRequestReceipts);
+         void ApplySnapshot()
+         {
+             if (Volatile.Read(ref _disposeState) != 0)
+@@ -404,6 +405,7 @@ public partial class PlayerViewModel
+             {
+                 if (_engine.TryApplyCachedQueueSnapshot(snapshot, version))
+                 {
++                    _requestInsert.Restore(_engine.Queue, savedRequests);
+                     _lastRestoredFromPlayRequestVersion = version;
+                     _lastRestoredPlayRequestVersion = _engine.PlayRequestVersion;
+                 }

@@ -38,8 +38,7 @@ internal static partial class Checks {
         Assert(q.Unsafe&&!q.Auto&&q.Held.Single().Reason.Contains("超时"),"R3 原曲循环超时，提醒而不重送");
         q.ArchiveInterrupted();Assert(!q.Unsafe&&q.Played==0&&q.List.Single().Text=="乙曲","未确认的歌不计已播");
         q=Pair();q.SetReceive(false);q.Chat("52","小甲","取消点歌","100",10400);
-        Assert(q.Chat("54","小丙","点歌 丙曲","100",10500)=="暂不收歌"&&q.List.Single().Id==2&&q.Begin(11000)?.Id==2,
-            "R4 暂停收歌继续允许本人撤回，已排订单仍可送");
+        Assert(q.Chat("54","小丙","点歌 丙曲","100",10500)=="暂不收歌"&&q.List.Count==2&&q.Begin(11000)?.Id==1,"暂停收歌不打乱已排顺序");
         q=Pair(true);q.Observe(M(new("甲曲","",55)),15000);q.Observe(M(new("甲曲","",55)),21000);
         Assert(q.Played==0&&q.Unsafe,"R6 缺艺术家且时长差异大，不误记为已播");
         q.ArchiveInterrupted();Assert(q.Held.Count==0&&q.Played==0&&q.History.First().State=="未确认播放","版本不符自动存历史，不要求人工处理");
@@ -56,8 +55,8 @@ internal static partial class Checks {
         q.Rules=q.Rules with{Staff="198,199",DenyIds="199"};
         Assert(StaffCommands.Run(q,"0","暂停收歌")==StaffAction.Ignored&&
             StaffCommands.Run(q,"199","暂停收歌")==StaffAction.Ignored&&q.Receiving,"匿名、冒名和黑名单不能管理");
-        Assert(StaffCommands.Run(q,"198","置顶 #2")==StaffAction.Edited&&q.List[0].Id==2&&
-            StaffCommands.Run(q,"198","移除 #1")==StaffAction.Edited&&q.Count==1,"授权 UID 按单号置顶、移除");
+        Assert(StaffCommands.Run(q,"198","置顶 #2")==StaffAction.Ignored&&q.List[0].Id==1&&
+            StaffCommands.Run(q,"198","移除 #1")==StaffAction.Ignored&&q.Count==2,"旧版房管改队指令无效");
         Assert(StaffCommands.Run(q,"198","切歌")==StaffAction.Ignored,"房管切歌默认关闭");
         q.Rules=q.Rules with{RemoteSkip=true};
         bool allow=StaffCommands.Run(q,"198","下一首")==StaffAction.Skip;q.Arm(false);
@@ -145,11 +144,18 @@ internal static partial class Checks {
         await Expect("document.getElementById('settings').click();document.getElementById('denySongs').value='不可加入';document.getElementById('prefs').requestSubmit()",
             "!document.getElementById('rules').open&&document.getElementById('toast').textContent.includes('已保存')","正式面板保存禁点歌曲");
         await Expect("document.getElementById('song').value='不可加入';document.getElementById('add').click()",
-            "document.getElementById('toast').textContent==='这首歌不符合点歌规则'&&document.querySelectorAll('#queueRows .record').length===1","界面实际拒收受限歌曲");
+            "document.getElementById('toast').textContent==='主播点歌失败：这首歌不符合点歌规则'&&document.querySelectorAll('#queueRows .record').length===1","界面实际拒收受限歌曲");
         if(await w.ExecuteScriptAsync("!!document.getElementById('output')")=="true"){
             using var http=new System.Net.Http.HttpClient(){Timeout=TimeSpan.FromSeconds(3)};
             if(await w.ExecuteScriptAsync("!!last.obs")=="true"){
                 var json=await http.GetStringAsync(Output.Url+"state");
+                using var result=System.Text.Json.JsonDocument.Parse(json);
+                Assert(result.RootElement.GetProperty("feedback").GetString()=="主播点歌失败：这首歌不符合点歌规则","真实控制台拒收时，网页源立即收到点歌人和原因");
+                await Task.Delay(5100);
+                using var expired=System.Text.Json.JsonDocument.Parse(await http.GetStringAsync(Output.Url+"state"));
+                Assert(expired.RootElement.GetProperty("feedback").GetString()==""&&
+                    expired.RootElement.GetProperty("items")[0].GetProperty("text").GetString()=="离线订单",
+                    "实际计时五秒后，结果清空，最新待播歌曲仍在");
                 Assert(json.Contains("feedback")&&!json.Contains("\"uid\"")&&!json.Contains("denyIds")&&!json.Contains("staff")&&!json.Contains("history"),"真实控制台的 OBS 反馈不输出 UID、权限或历史");
             }
         }
@@ -170,13 +176,9 @@ internal static partial class Checks {
         var state=await inspect.GetStringAsync(Output.Url+"state");
         Assert(!state.Contains("catalog")&&!state.Contains("advanced")&&!state.Contains("ban")&&!state.Contains("stats")&&!state.Contains("playlist"),"挂件不包含曲目表、禁点目标、排行和备用歌单");
         desktop.DiagnosticDb=Fixture;
-        desktop.DiagnosticRows=[new(new("离线订单","模拟歌手",180),"演示一"),new(new("离线订单","模拟歌手",190),"演示二",false)];
-        await Expect("document.querySelector('#queueRows .orderLink').click();$('pickVersion').click()",
-            "$('versions').open&&document.querySelectorAll('#choiceRows button').length===2","正式面板读取离线模拟候选，无真实 KA 搜索");
-        await Expect("document.querySelector('#choiceRows button:not(:disabled)').click()",
-            "!$('versions').open&&document.querySelector('#queueRows .track b').textContent.includes('演示一')","选择版本、模拟预检、锁定订单并显示版本");
-        await Expect("void 0","last.show.feedback.includes('点歌成功：离线订单 · 模拟歌手')&&last.items[0].ready&&!last.items[1].ready",
-            "实际面板反馈和待播项同步，只有匹配完成的歌曲显示成功");
+        await Expect("document.querySelector('#queueRows .orderLink').click()",
+            "$('orderAction').open&&!$('pickVersion')&&!$('versions')","正式面板只保留管理入口");
+        await Expect("$('orderAction').close()","!last.items[0].ready&&!last.items[1].ready","未加到 KA 的歌曲不报成功");
         await Expect("$('advanced').click()","$('plus').open","打开正式面板进阶入口");
         await Expect("proPage('backfill');$('importKA').click();$('loadLocal').click()",
             "$('lists').options.length===2&&!$('readList').disabled","面板读取隔离 SQLite 歌单目录");
@@ -186,13 +188,20 @@ internal static partial class Checks {
         await Expect("proPage('session');$('runSwitch').click()","!!last.advanced.session&&$('runSwitch').textContent==='立即结算'","正式面板手动开场");
         await Expect("$('runSwitch').click();$('yes').click()","!last.advanced.session&&$('runHistory').querySelectorAll('button').length===1","正式面板生成单场结算记录");
         var extra=new Shelf(Program.Home).Load("local",new());
-        Assert(extra.List.Count==2&&!extra.Auto&&extra.List[0].Exact?.Album=="演示一"&&extra.Features.Playlist.Split('\n').Length==3&&
-            File.Exists(Reports.PathOf(Program.Home,"local",extra.Plus.Finished.Single().Key)),"版本、备用歌单和结算 CSV 可从磁盘恢复，未改变真实队列");
+        Assert(extra.List.Count==2&&!extra.Auto&&extra.List[0].Exact==null&&extra.Features.Playlist.Split('\n').Length==3&&
+            File.Exists(Reports.PathOf(Program.Home,"local",extra.Plus.Finished.Single().Key)),"点歌、备用歌单和结算 CSV 可从磁盘恢复，未改变真实队列");
         desktop.DiagnosticBroadcast(true);desktop.DiagnosticBroadcast(true);
         await Expect("void 0","!!last.advanced.session&&last.advanced.recaps.length===1","正式控制台接到模拟开播信号开场，重复开播不分场");
         desktop.DiagnosticBroadcast(false);
         await Expect("void 0","!last.advanced.session&&last.advanced.recaps.length===2&&last.advanced.recaps[0].why==='直播已结束'","正式控制台下播自动结算并归档，无需手工点击");
         await CheckSwitchPanel(desktop,Expect);
+        await Expect("if($('plus').open)$('plus').close();$('pendingTab').click();document.querySelector('#queueRows .deletePending').click()",
+            "$('confirm').open&&$('question').textContent.includes('离线订单')&&last.items.length===2","删除前核对歌名，尚未修改队列");
+        await Expect("$('confirm').querySelector('[data-close]').click()","!$('confirm').open&&last.items.length===2","取消删除保留两首歌");
+        await Expect("post('deletePending',{id:last.items[0].id,order:last.items[1].order})","last.notice==='这首歌已不在待播列表'&&last.items.length===2","过期按钮不能删错歌");
+        await Expect("document.querySelector('#queueRows .deletePending').click();$('yes').click()",
+            "last.items.length===1&&last.items[0].text.includes('示例曲目')&&last.notice==='已删除'","主播删除本地待播，后一首自动前移");
+        Assert(new Shelf(Program.Home).Load("local",new()).List.Single().Text.Contains("示例曲目"),"删除结果写入隔离存档");
         var state2=await inspect.GetStringAsync(Output.Url+"state");
         Assert(!state2.Contains("recaps")&&!state2.Contains("gifts")&&!state2.Contains("learnGifts")&&!state2.Contains("session")&&!state2.Contains("autoSettle")&&!state2.Contains("trackTotals"),"OBS 不输出结算记录、赠礼明细、开关或礼物设置");
     }

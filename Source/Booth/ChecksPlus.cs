@@ -18,14 +18,14 @@ internal static partial class Checks {
         Assert(q.Gift(p)&&!q.Gift(p)&&q.Gift(p with{Id="two"})&&q.Plus.Stats.Gifts==4&&Say("点歌 曲目甲")== "不符合本直播间的点歌条件",
             "礼物交易去重，送礼不能绕过身份要求");
         Assert(Say("点歌 曲目甲",new(2,0))==null&&q.Count==1,"任一达标：提督可点歌");
-        Say("取消点歌");Say("点歌 曲目乙",new(0,8));Assert(q.Count==1,"本房粉丝牌达标可点歌");
-        Say("取消点歌");
+        q.List.Clear();Say("点歌 曲目乙",new(0,8));Assert(q.Count==1,"本房粉丝牌达标可点歌");
+        q.List.Clear();
         Assert(Say("点歌 ID:888888",new(1,8))!=null&&Say("点歌 "+link,new(1,8))==null,"拒绝未登记编号，已登记酷狗链接按编号入队");
         var t=q.List.Single();var song=new Song("测试曲","测试者",180);
         Assert(t.Exact!=null&&t.Text=="测试曲 测试者"&&t.Exact.Matches(song,"专辑甲")&&!t.Exact.Matches(song,"专辑乙")
             &&!t.Exact.Matches(song with{Seconds=120},"专辑甲")&&!t.Exact.Matches(song with{Artist="其他人"},"专辑甲"),"编号点歌校验歌名、歌手、时长、专辑");
         Say("取消点歌");Say("查歌");
-        Assert(q.Response.Contains("已撤回")&&!q.Edit(t.Id,"remove"),"撤回结果可查询，订单不可再次移除");
+        Assert(q.Response.Contains("第1位")&&q.Count==1,"撤歌指令无效，仍能查询");q.List.Clear();
         q.Configure(q.Features with{Any=false});
         Assert(Say("点歌 ID:123456",new(3,15))!=null&&Say("点歌 #123456",new(1,8))==null&&q.Count==1,"全部条件：身份同时满足才放行");
         var shelf=new Shelf(Path.Combine(Program.Home,"extras"));
@@ -35,7 +35,7 @@ internal static partial class Checks {
         legacy.Remove("plus");var order=legacy["pending"]![0]!.AsObject();order.Remove("exact");
         var v2=Line.Open("100",new(),legacy.Deserialize<Archive>(Program.Json));
         Assert(!v2.Features.Gated&&v2.Count==1&&!v2.Auto,"读取 0.2 格式，不自动开启新功能或送歌");
-        Assert(q.Edit(t.Id+1,"remove")&&q.Count==0,"主播可移除未送订单");
+        q.List.Clear();
         var cfg=q.Features;bool invalid=false;
         try{q.Configure(cfg with{Catalog=table+"\n123456|另一个|歌手"});}catch(InvalidDataException){invalid=true;}
         Assert(invalid&&q.Features==cfg&&Say("点歌 https://www.kugou.com.invalid/song/123456",new(1,8))!=null,"冲突或仿冒链接不允许静默回退");
@@ -47,7 +47,7 @@ internal static partial class Checks {
         Assert(q.Plus.Stats.Started==0&&notice=="","仅提交不计起播，不提前发播放反馈");
         q.Observe(new(true,true,song,1,180,""),n+25000);
         var stats=q.Plus.Stats;string csv=stats.Csv("100");
-        Assert(stats.Accepted==5&&stats.Started==1&&stats.Dropped==4&&stats.Gifts==4&&stats.People.Count==1&&
+        Assert(stats.Accepted==5&&stats.Started==1&&stats.Dropped==0&&stats.Gifts==4&&stats.People.Count==1&&
             stats.Tracks[Line.Norm(t.Text)].Started==1&&notice.Contains("正在播放"),"确认换曲才统计起播、触发回复，按观众及曲目归并");
         Assert(csv.Contains("\"'=演示\"")&&!csv.Contains("100/u/")&&csv.Contains("曲目,1,"),"统计 CSV 处理公式前缀，不写 UID 及内部键");
         q.ResetStats();Assert(q.Plus.Stats.Accepted==0&&q.Plus.GiftIds.Contains("one")&&q.History.Count>0,"重置统计保留去重表和历史");
@@ -63,7 +63,7 @@ internal static partial class Checks {
         Assert(!idle.StandbyAllowed,"观众在搜索期间点歌，撤销备用提交许可");
         idle.Finish(candidate,pad,new(Delivery.Cancelled,"取消"),n+33000);
         Assert(idle.List.Single().Text=="优先曲","取消候选后保留观众订单");
-        idle.Clear();idle.Standby(n+64000);candidate=idle.Begin(n+64000);
+        idle.List.Clear();idle.Standby(n+64000);candidate=idle.Begin(n+64000);
         Assert(candidate?.Text=="备用乙","备用歌单按顺序轮换");
         var fill=new Song("备用乙","歌手",120);
         idle.Finish(candidate,pad,new(Delivery.Sent,"模拟",fill),n+64000);

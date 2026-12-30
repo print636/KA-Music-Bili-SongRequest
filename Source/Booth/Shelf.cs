@@ -37,6 +37,10 @@ internal sealed class Shelf {
            (a.Busy>0&&!a.Pending.Any(t=>t.Id==a.Busy)))throw new InvalidDataException();
         var tickets=a.Pending.Concat(a.Held.Select(x=>x.Item)).ToList();
         if(a.Sent!=null)tickets.Add(a.Sent.Item);
+        if(a.Following is {Length:>0} more){
+            if(a.Sent==null||a.Sent.Entry==Guid.Empty||more.Length>299)throw new InvalidDataException();
+            tickets.AddRange(more.Select(x=>x.Item));
+        }
         if(tickets.Select(x=>x.Id).Distinct().Count()!=tickets.Count||
             tickets.Any(t=>t.Id<=0||t.Id>a.Serial||string.IsNullOrEmpty(t.Text)||string.IsNullOrEmpty(t.User)))throw new InvalidDataException();
         return a;
@@ -64,8 +68,6 @@ internal static class StaffCommands {
         if(text is "暂停收歌" or "恢复收歌"){q.SetReceive(text=="恢复收歌");return StaffAction.Edited;}
         if(text=="暂停送歌")return StaffAction.Stop;
         if(text is "下一首" or "切歌")return q.Rules.RemoteSkip&&q.Auto&&q.Busy==0?StaffAction.Skip:StaffAction.Ignored;
-        var m=Regex.Match(text,@"^(置顶|移除)\s*#?([1-9][0-9]{0,8})$");
-        if(m.Success&&q.Edit(int.Parse(m.Groups[2].Value),m.Groups[1].Value=="置顶"?"top":"remove"))return StaffAction.Edited;
         return StaffAction.Ignored;
     }
 }

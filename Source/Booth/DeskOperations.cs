@@ -6,9 +6,6 @@ namespace KADesk;
 internal sealed partial class Desk {
     long offlineAt;
     string playlistFile="";
-    sealed record Offers(string Token,Line Owner,int Id,long At,ResultRow[] Rows,CheckedRow[] Verdicts);
-    Offers? choices;
-    internal ResultRow[]? DiagnosticRows {get;set;}
     internal string? DiagnosticDb {get;set;}
     internal static void RecoverRun(Line line){
         if(line.ActiveRun is Broadcast prior)line.EndFromSignal("上次退出时统计还没结束",true,prior.LastSeen);
@@ -40,50 +37,6 @@ internal sealed partial class Desk {
     }
     void SendToPanel(object payload){
         if(panelReady&&!closed)view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(payload,Program.Json));
-    }
-    async Task VersionCmd(string action,int id,JsonElement data){
-        if(!data.TryGetProperty("scope",out var scope)||scope.ToString()!=q.Scope||remoteActive||q.Busy!=0||room.Testing)return;
-        if(q.EditableVersion(id) is not Ticket t){Notice("只能给还没加到 KA 的歌选版本");return;}
-        if(Program.IsCheck&&DiagnosticRows==null)return;
-        var target=q;var rules=q.Rules;
-        if(action=="versions"){
-            choices=null;
-            if(!q.BeginPreview())return;Push();
-            ResultRow[] rows=[];
-            Outcome scan;
-            try{
-                if(Program.IsCheck){rows=DiagnosticRows!;scan=new(Delivery.Preview,"本地模拟候选");}
-                else scan=await Task.Run(()=>KaPlayer.Search(t.Text,rules,null,null,inspect:r=>rows=r));
-            }catch{scan=new(Delivery.Unavailable,"读取搜索结果失败");}
-            if(closed||target!=q)return;
-            q.Finish(null,null,scan,Clock);
-            if(q.EditableVersion(id)!=t||rows.Length==0){Notice(rows.Length==0?scan.Note+"，没找到歌":"点歌记录有变化");return;}
-            var original=t.Exact?.Key=="manual"?null:t.Exact;
-            var verdicts=Versions.Check(rows,t.Text,rules,original,q.Now.Song,q.Duplicates());
-            choices=new(Guid.NewGuid().ToString("N"),q,id,Clock,rows,verdicts);
-            SendToPanel(new{kind="versions",scope=q.Scope,id,t.Text,choices.Token,rows=verdicts.OrderBy(x=>x.Error!="").ThenByDescending(x=>x.Exact)});
-            return;
-        }
-        var c=choices;
-        if(c==null||c.Owner!=q||c.Id!=id||Clock-c.At>120000||data.GetProperty("token").ToString()!=c.Token||
-            !data.GetProperty("index").TryGetInt32(out int which)||which<0||which>=c.Rows.Length||c.Verdicts[which].Error!=""){
-            Notice("这个版本暂时选不了，请重新搜索");return;
-        }
-        choices=null;var pick=c.Rows[which];
-        if(!q.BeginPreview())return;
-        Push();Outcome probe;
-        try{
-            probe=Program.IsCheck?new(Delivery.Preview,"模拟搜索通过",pick.Song):
-                await Task.Run(()=>KaPlayer.Search(pick.Selection.Keyword,rules,null,null,null,pick.Selection));
-        }catch{probe=new(Delivery.Unavailable,"没能确认 KA 能否添加，仍用原来的版本");}
-        if(closed||target!=q)return;
-        q.Finish(null,null,probe,Clock);
-        if(probe.Result!=Delivery.Preview||probe.Song==null){Notice("没能更换版本："+probe.Note);return;}
-        if(q.EditableVersion(id)!=t){Notice("该点歌记录有变化");return;}
-        string? problem=q.ChooseVersion(id,pick);
-        if(problem!=null){Notice(problem);return;}
-        choices=null;
-        Notice(Persist(true)?"已选："+pick.Song.Title+" · "+pick.Song.Artist:"没能保存所选版本，请检查磁盘空间");
     }
     async Task ImportCmd(string action,JsonElement data){
         if(data.GetProperty("scope").ToString()!=q.Scope||q.Busy!=0||importing)return;

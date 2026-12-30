@@ -18,32 +18,32 @@ function orderMenu(t){
  const open=$('orderAction');
  txt('orderTitle','#'+t.id+' · '+t.text);
  txt('orderUser',t.from+' · '+(t.uid?'UID '+t.uid:'未识别到 UID'));
- const editable=last.items.some(i=>i.id===t.id&&i.state==='待送')&&t.from!=='备用歌单';
- $('pickVersion').hidden=!editable;$('pickVersion').disabled=!!last.busy||last.room.testing;
- $('pickVersion').onclick=()=>{open.close();versionsFor(t);};
  $('banUser').disabled=!t.uid||!!last.busy;$('banSong').disabled=!!last.busy;
  const handle=(kind,label,msg)=>{open.close();ask(label+'？',msg,'确认',()=>post('restrict',{id:t.id,kind}));};
- $('banSong').onclick=()=>handle('song','禁点这首',(t.ban||t.text)+' 将从待播列表移除，以后也不能再点。');
- $('banUser').onclick=()=>handle('user','屏蔽 UID '+t.uid,'移除这位观众的待播歌曲，并禁止其点歌和使用房管指令。');
+ $('banSong').onclick=()=>handle('song','禁点这首',(t.ban||t.text)+' 以后不能再点，已排进 KA 的歌不变。');
+ $('banUser').onclick=()=>handle('user','屏蔽 UID '+t.uid,'移除还没排进 KA 的歌曲，并禁止其点歌和使用房管指令。');
  open.showModal();
 }
 function orderLink(t){
  const node=op('#'+t.id+'  '+t.from+(t.at?'  ·  '+t.at:''),'',()=>orderMenu(t));
- node.className='orderLink';node.title='选版本、禁歌或屏蔽观众';
+ node.className='orderLink';node.title='禁歌或屏蔽观众';
  return node;
 }
 function row(t,i){
  let waiting=['待送','待查重','搜索中'].includes(t.state),sent=t.state==='等候换曲';
- let r=el('div','record'+(waiting?'':' locked')),track=el('div','track'),ops=el('div','ops');
+ let r=el('div','record'+(waiting?'':' locked')),track=el('div','track');
  const title=el('b','',t.text); title.title=t.text;
  track.append(title,orderLink(t));
  if(t.state==='待查重')r.title='正在检查前面有没有人点过这首歌';
- if(t.state==='提交中')r.title='正在加到 KA，不能撤回';
- r.append(el('span','num',String(i+1).padStart(2,'0')),track,el('span','state',t.state==='待送'?(t.ready?'已排队':'待搜索'):sent?'下一首':t.state==='待查重'?'检查中':t.state==='提交中'?'添加中':t.state),ops);
- if(waiting){
-  const top=op('移到最前','up',()=>post('top',{id:t.id}));top.disabled=i===0||(i===1&&['等候换曲','提交中'].includes(last.items[0]?.state));
-  ops.append(top,op('移除','omit',()=>post('remove',{id:t.id})));
- }
+ if(t.state==='提交中')r.title='正在加到 KA';
+ r.append(el('span','num',String(i+1).padStart(2,'0')),track,el('span','state',t.state==='待送'?(t.ready?'等加歌':'待搜索'):sent?'下一首':t.state==='待查重'?'检查中':t.state==='提交中'?'添加中':t.state));
+ const remove=op(t.removing===t.id?'删除中':'删除','',()=>ask('删除这首歌？',
+   '《'+t.text+'》会从待播列表和 KA 播放队列中删除，不影响收藏。','删除',
+   ()=>post('deletePending',{id:t.id,order:t.order})));
+ remove.className='deletePending';
+ remove.disabled=!!t.removing||t.state==='提交中'||!t.order;
+ remove.setAttribute('aria-label','删除 '+t.text);
+ r.append(remove);
  return r;
 }
 function tab(name){
@@ -51,7 +51,7 @@ function tab(name){
  for(const [k,v] of [['pending','body'],['history','historyList']]){
    $(k+'Tab').setAttribute('aria-pressed',String(k===name));$(v).hidden=k!==name;
  }
- $('columns').hidden=name!=='pending';$('clear').hidden=name!=='pending';$('clearHistory').hidden=name!=='history';
+ $('columns').hidden=name!=='pending';$('clearHistory').hidden=name!=='history';
 }
 const space=k=>!k||k==='local'?'本地队列':'房间 '+k;
 function detail(t){
@@ -101,10 +101,10 @@ function draw(s){
  if(!last||last.scope!==s.scope){
    $('room').value=s.room.id||s.rules.room||'';
    tab('pending');
-   for(const id of ['rules','archives','confirm','orderAction','versions','listImport','plus','obs'])if($(id).open)$(id).close();
+   for(const id of ['rules','archives','confirm','orderAction','listImport','plus','obs'])if($(id).open)$(id).close();
    confirmAction=null;
  }
- if(s.show.feedback?.startsWith('点歌成功：')&&s.show.feedback!==last?.show.feedback)toast(s.show.feedback);
+ if(s.show.resultFeedback&&s.show.resultFeedback!==last?.show.resultFeedback)toast(s.show.resultFeedback);
  last=s;
  if(!welcomeChecked&&typeof s.skipIntro==='boolean'){
    welcomeChecked=true;
@@ -131,7 +131,6 @@ function draw(s){
  txt('receive',s.receiving?'暂停收歌':'恢复收歌');$('receive').classList.toggle('off',!s.receiving);
  extra(s);drawPlus(s);
  txt('mode',r.testing?'正在测试弹幕':s.auto&&s.retry>0?s.retry+' 秒后重试':s.busy?'正在搜歌':!s.auto?(s.items.length||s.banner?'已暂停排歌':'连接后自动排歌'):!playing?'请先在 KA 播一首歌':'按点歌顺序播放');
- $('clear').disabled=!s.items.some(x=>['待送','搜索中','待查重'].includes(x.state));
  let key=JSON.stringify(s.items);
  if(key!==queueKey){queueKey=key;$('empty').hidden=!!s.items.length;$('queueRows').replaceChildren(...s.items.map(row));}
  key=JSON.stringify(s.logs);
@@ -155,7 +154,6 @@ $('manual').onsubmit=e=>{
 };
 $('test').onclick=()=>post('test',{text:$('song').value.trim()});
 $('resume').onclick=()=>post('resume');
-$('clear').onclick=()=>ask('清空待播歌曲？','正在搜的歌也会清除。正在添加或已经加到 KA 的歌不会撤回。','清空待播',()=>post('clear'));
 $('nextbtn').onclick=()=>post('next');
 $('yes').onclick=()=>{$('confirm').close();confirmAction?.();confirmAction=null;};
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
@@ -331,29 +329,6 @@ for(const id of ['lrcFile','tableFile'])$(id).onchange=async()=>{
  }catch{txt('plusMsg','文件读取失败，请使用 UTF-8 文本');}
 };
 let boardCurrent=false,runKey='',giftKey='',importData=[];
-function versionsFor(t){
- txt('toast','');toast('正在用 KA 搜歌…');post('versions',{id:t.id});
-}
-$('versions').addEventListener('close',()=>{if(!$('confirm').open)post('closeVersions');});
-function showChoices(data){
- if(!last||last.scope!==data.scope)return;
- txt('choiceTitle','#'+data.id+' · '+data.text);
- $('toast').classList.remove('pop');
- $('choiceRows').replaceChildren(...data.rows.map(v=>{
-   const line=el('div','selectRow'),info=el('div');
-   const caption=el('strong','',v.song.title+' · '+v.song.artist);
-   info.append(caption,el('small','',stamp(v.song.seconds)+'　'+(v.album||'未知专辑')));
-   const reason=el('small',v.error?'bad':'good',v.error|| (v.exact?'匹配':'其他版本'));
-   info.append(reason);
-   const choose=op(v.error?'不可选':'选这首','',()=>{
-      if(v.error)return;
-      post('chooseVersion',{id:data.id,index:v.index,token:data.token});
-      $('versions').close();toast('正在检查能否加到 KA…');
-   });
-   choose.disabled=!!v.error;choose.className='soft';line.append(info,choose);return line;
- }));
- if(!$('versions').open)$('versions').showModal();
-}
 function boardStats(x){return boardCurrent&&x.session?x.session:x.stats;}
 function drawRuns(x){
  if(!x.session)boardCurrent=false;
@@ -440,7 +415,6 @@ window.chrome.webview.addEventListener('message',e=>{
  const m=e.data;
  if(m.kind==='extraSettings'||m.kind==='extraSaved')settingsMessage(m);
  else if(m.kind==='widgetSaved')widgetEditor.saved(m);
- else if(m.kind==='versions')showChoices(m);
  else if(m.kind)imported(m);
  else draw(m);
 });
