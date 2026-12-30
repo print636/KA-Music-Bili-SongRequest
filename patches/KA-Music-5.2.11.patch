@@ -1,0 +1,370 @@
+diff --git a/src/Apps/KugouAvaloniaPlayer/App.axaml.cs b/src/Apps/KugouAvaloniaPlayer/App.axaml.cs
+index 83edf9b..b62884f 100644
+--- a/src/Apps/KugouAvaloniaPlayer/App.axaml.cs
++++ b/src/Apps/KugouAvaloniaPlayer/App.axaml.cs
+@@ -108,6 +108,9 @@ public partial class App : Application
+ 
+                 mainWindow.Opened += InitializeGlobalShortcuts;
+                 startupActivationServer.Start();
++#if KUGOU_WINDOWS
++                var songRequests = playerVm.StartSongRequests(vm.Search);
++#endif
+                 if (taskbarLyricsService.IsSupported)
+                     taskbarLyricsService.SetEnabled(SettingsManager.Settings.EnableTaskbarLyrics);
+ 
+@@ -138,6 +141,9 @@ public partial class App : Application
+                     DetachMacApplicationMenuHandlers();
+                     if (activatableLifetime != null)
+                         activatableLifetime.Activated -= OnApplicationActivated;
++#endif
++#if KUGOU_WINDOWS
++                    songRequests.Dispose();
+ #endif
+                     globalShortcutService.UnregisterAll();
+                     WindowsVcRedistHelper.AttachDialogManager(null);
+diff --git a/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/WindowsAppIdentity.cs b/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/WindowsAppIdentity.cs
+index 6b0eba7..8dda81f 100644
+--- a/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/WindowsAppIdentity.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/WindowsAppIdentity.cs
+@@ -22,7 +22,7 @@ internal static partial class WindowsAppIdentity
+         try
+         {
+             _ = SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
+-            EnsureStartMenuShortcut();
++            // Portable patched build: keep the installed KA shortcut untouched.
+         }
+         catch
+         {
+diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeHost.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeHost.cs
+new file mode 100644
+index 0000000..799d931
+--- /dev/null
++++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeHost.cs
+@@ -0,0 +1,129 @@
++using System;
++using System.Collections.Generic;
++using System.IO.Pipes;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace KaBridge;
++
++// This server accepts local requests from programs running as the same Windows user.
++// The client cannot supply file names, URLs, raw tracks or executable commands.
++internal interface IPlayer<T> where T : class
++{
++    Task<T[]> Find(string query, CancellationToken ct);
++    TrackInfo Describe(T song);
++    Task<Reply> Read(bool queue, CancellationToken ct);
++    Task<Reply> Control(string action, T? song, Guid expected, CancellationToken ct);
++}
++
++internal sealed class BridgeHost<T>(string pipeName, IPlayer<T> player) : IDisposable where T : class
++{
++    private readonly CancellationTokenSource _stop = new();
++    private readonly SemaphoreSlim _search = new(1, 1);
++    private readonly SemaphoreSlim _slots = new(6, 6);
++    private readonly Dictionary<Guid, (T Song, long Expires)> _cache = new();
++    private readonly Queue<Guid> _order = new();
++
++    public void Start() => _ = Task.Run(Listen);
++    public void Dispose() => _stop.Cancel();
++
++    private async Task Listen()
++    {
++        var ct = _stop.Token;
++        while (!ct.IsCancellationRequested)
++        {
++            NamedPipeServerStream? pipe = null;
++            try
++            {
++                await _slots.WaitAsync(ct);
++                try
++                {
++                    pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 6,
++                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
++                    await pipe.WaitForConnectionAsync(ct);
++                    _ = Serve(pipe, ct);
++                    pipe = null; // Serve now owns both the pipe and this slot.
++                }
++                catch
++                {
++                    pipe?.Dispose();
++                    _slots.Release();
++                    throw;
++                }
++            }
++            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
++            catch { await Task.Delay(500); }
++        }
++    }
++
++    private async Task Serve(NamedPipeServerStream pipe, CancellationToken stop)
++    {
++        try
++        {
++            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
++            deadline.CancelAfter(2000);
++            var cmd = await Wire.Read(pipe, WireJson.Default.Request, 2048, deadline.Token);
++            deadline.CancelAfter(cmd.Action == "search" ? 12000 : 3500);
++            Reply reply;
++            try { reply = await Handle(cmd, deadline.Token); }
++            catch { reply = new(cmd.Action == "search" ? "search-failed" : "unknown"); }
++            await Wire.Write(pipe, reply, WireJson.Default.Reply, 512 * 1024, deadline.Token);
++        }
++        catch { /* Malformed frame, cancellation or a disconnected client. Never retry a write. */ }
++        finally { pipe.Dispose(); _slots.Release(); }
++    }
++
++    private async Task<Reply> Handle(Request cmd, CancellationToken ct)
++    {
++        if (cmd.Version != 1) return new("version");
++        switch (cmd.Action)
++        {
++            case "status":
++            case "queue":
++                return await player.Read(cmd.Action == "queue", ct);
++            case "toggle":
++            case "skip":
++                return await player.Control(cmd.Action, null, Guid.Empty, ct);
++            case "search":
++            {
++                string query = cmd.Query?.Trim() ?? "";
++                if (query.Length is 0 or > 128 || Array.Exists(query.ToCharArray(), char.IsControl))
++                    return new("invalid");
++                if (!await _search.WaitAsync(0, ct)) return new("busy");
++                try
++                {
++                    var hits = await player.Find(query, ct);
++                    ct.ThrowIfCancellationRequested();
++                    var rows = new TrackInfo[Math.Min(hits.Length, 30)];
++                    lock (_cache)
++                    {
++                        for (int i = 0; i < rows.Length; i++)
++                        {
++                            Guid token = Guid.NewGuid();
++                            rows[i] = player.Describe(hits[i]) with { Token = token };
++                            _cache.Add(token, (hits[i], Environment.TickCount64 + 120000));
++                            _order.Enqueue(token);
++                            if (_order.Count > 900) _cache.Remove(_order.Dequeue());
++                        }
++                    }
++                    return new("ok", rows);
++                }
++                finally { _search.Release(); }
++            }
++            case "next":
++            {
++                if (cmd.Expected == Guid.Empty || cmd.Token == Guid.Empty) return new("invalid");
++                T item;
++                lock (_cache)
++                {
++                    if (!_cache.Remove(cmd.Token, out var hit) || hit.Expires <= Environment.TickCount64)
++                        return new("expired");
++                    item = hit.Song;
++                }
++                if (!player.Describe(item).Available) return new("unavailable");
++                return await player.Control(cmd.Action, item, cmd.Expected, ct);
++            }
++            default: return new("invalid");
++        }
++    }
++}
+diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeInsert.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeInsert.cs
+new file mode 100644
+index 0000000..b08c460
+--- /dev/null
++++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeInsert.cs
+@@ -0,0 +1,38 @@
++using System;
++using System.Threading;
++using KaMusic.Core.Playback;
++
++namespace KaBridge;
++
++// Called only by the UI dispatcher. Tests use the real KA queue with synthetic entries.
++internal sealed class BridgeInsert
++{
++    private Guid _lastParent;
++    private Guid _lastInserted;
++
++    public Reply Next(PlaybackQueue queue, Snapshot state, Guid expected, long songId,
++        Func<PlaybackQueueEntry> resolve, Func<PlaybackQueueEntry, PlaybackQueueEntry?> insert, CancellationToken ct)
++    {
++        if (state.Problem.Length != 0) return new("mode");
++        if (!state.Playing || state.Song == null || expected == Guid.Empty || state.Entry != expected ||
++            queue.CurrentEntry?.Id != expected || (state.Total > 0 && state.Total - state.Position <= 1))
++            return new("changed");
++
++        // A second insert behind the same playing entry would reverse the request order.
++        int index = queue.CurrentIndex + 1;
++        if (_lastParent == expected && index < queue.Count && queue.Entries[index].Id == _lastInserted)
++            return new("occupied");
++        if (songId > 0 && songId == state.Song.SongId) return new("duplicate");
++
++        var entry = resolve();
++        if (entry.Id == expected) return new("duplicate");
++        ct.ThrowIfCancellationRequested();
++        var added = insert(entry);
++        if (added?.Id != entry.Id || queue.CurrentEntry?.Id != expected ||
++            index >= queue.Count || queue.Entries[index].Id != entry.Id)
++            return new("unknown");
++        _lastParent = expected;
++        _lastInserted = entry.Id;
++        return new("ok");
++    }
++}
+diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeWire.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeWire.cs
+new file mode 100644
+index 0000000..6469293
+--- /dev/null
++++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/BridgeWire.cs
+@@ -0,0 +1,62 @@
++// KA Music 5.2.11 bridge v1. Keep this file identical in both builds.
++using System;
++using System.Diagnostics;
++using System.IO;
++using System.Buffers.Binary;
++using System.Text.Json;
++using System.Text.Json.Serialization;
++using System.Text.Json.Serialization.Metadata;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace KaBridge;
++
++internal sealed record Request(string Action, string? Query = null, Guid Token = default,
++    Guid Expected = default, int Version = 1);
++
++internal sealed record TrackInfo(string Title, string Artist, string Album, int Seconds,
++    long SongId, Guid Token = default, bool Available = true);
++
++internal sealed record Snapshot(Guid Entry, bool Playing, double Position, double Total,
++    TrackInfo? Song, string Problem = "");
++
++internal sealed record Reply(string Code, TrackInfo[]? Items = null, Snapshot? State = null, int Version = 1);
++
++[JsonSerializable(typeof(Request))]
++[JsonSerializable(typeof(Reply))]
++internal partial class WireJson : JsonSerializerContext { }
++
++internal static class Wire
++{
++    // Per-logon-session name, plus CurrentUserOnly on BOTH ends. No TCP listener.
++    public static string Name
++    {
++        get
++        {
++            using var self = Process.GetCurrentProcess();
++            return "KA.Bili.Request.v1." + self.SessionId;
++        }
++    }
++
++    public static async Task<T> Read<T>(Stream stream, JsonTypeInfo<T> type, int max, CancellationToken ct)
++    {
++        byte[] header = new byte[4];
++        await stream.ReadExactlyAsync(header, ct).ConfigureAwait(false);
++        int size = BinaryPrimitives.ReadInt32LittleEndian(header);
++        if (size < 2 || size > max) throw new InvalidDataException();
++        byte[] data = new byte[size];
++        await stream.ReadExactlyAsync(data, ct).ConfigureAwait(false);
++        return JsonSerializer.Deserialize(data, type) ?? throw new InvalidDataException();
++    }
++
++    public static async Task Write<T>(Stream stream, T message, JsonTypeInfo<T> type, int max, CancellationToken ct)
++    {
++        byte[] data = JsonSerializer.SerializeToUtf8Bytes(message, type);
++        if (data.Length > max) throw new InvalidDataException();
++        byte[] header = new byte[4];
++        BinaryPrimitives.WriteInt32LittleEndian(header, data.Length);
++        await stream.WriteAsync(header, ct).ConfigureAwait(false);
++        await stream.WriteAsync(data, ct).ConfigureAwait(false);
++        await stream.FlushAsync(ct).ConfigureAwait(false);
++    }
++}
+diff --git a/src/Libraries/KaMusic.AvaloniaCore/Bridge/RequestAdapter.cs b/src/Libraries/KaMusic.AvaloniaCore/Bridge/RequestAdapter.cs
+new file mode 100644
+index 0000000..e8ab63a
+--- /dev/null
++++ b/src/Libraries/KaMusic.AvaloniaCore/Bridge/RequestAdapter.cs
+@@ -0,0 +1,80 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++using Avalonia.Threading;
++using KaBridge;
++using KugouAvaloniaPlayer.Services;
++
++namespace KugouAvaloniaPlayer.ViewModels;
++
++public partial class SearchViewModel
++{
++    // Same search and conversion as KA, without touching the user's search text or results.
++    internal async Task<SongItem[]> LookupRequests(string query, CancellationToken ct)
++    {
++        var matches = await searchClient.SearchAsync(query).ConfigureAwait(false);
++        ct.ThrowIfCancellationRequested();
++        return matches.Select(ConvertSong).ToArray();
++    }
++}
++
++public partial class PlayerViewModel
++{
++    public IDisposable StartSongRequests(SearchViewModel search)
++    {
++        var host = new BridgeHost<SongItem>(Wire.Name, new RequestAdapter(this, search));
++        host.Start();
++        return host;
++    }
++
++    private sealed class RequestAdapter(PlayerViewModel vm, SearchViewModel search) : IPlayer<SongItem>
++    {
++        private readonly BridgeInsert _insert = new();
++
++        public Task<SongItem[]> Find(string query, CancellationToken ct) =>
++            search.LookupRequests(query, ct);
++
++        public TrackInfo Describe(SongItem s) =>
++            new(s.DisplayTitle, s.Singer, s.AlbumName, (int)Math.Round(s.DurationSeconds),
++                s.AlbumAudioId, Available: !string.IsNullOrWhiteSpace(s.Hash) && s.DurationSeconds > 0);
++
++        private Snapshot State()
++        {
++            var song = vm.CurrentPlayingSong;
++            var entry = vm._engine.CurrentEntry;
++            string problem = vm.IsPersonalFmSessionActive || vm.IsShuffleMode || vm.IsRepeatOneMode
++                ? "请在 KA 退出私人 FM，选择列表循环" : "";
++            return new(entry?.Id ?? Guid.Empty, vm.IsPlayingAudio && vm._engine.IsPlaying,
++                Math.Max(0, vm.ReadAuthoritativePositionSeconds()), Math.Max(0, vm.TotalDurationSeconds),
++                song == null ? null : Describe(song), problem);
++        }
++
++        public async Task<Reply> Read(bool queue, CancellationToken ct) =>
++            await Dispatcher.UIThread.InvokeAsync(() =>
++            {
++                ct.ThrowIfCancellationRequested();
++                return new Reply("ok", queue ? vm.PlaybackQueue.Take(300).Select(Describe).ToArray() : null, State());
++            });
++
++        public async Task<Reply> Control(string action, SongItem? song, Guid expected, CancellationToken ct)
++        {
++            Task? skip = null;
++            Reply reply = await Dispatcher.UIThread.InvokeAsync(() =>
++            {
++                ct.ThrowIfCancellationRequested();
++                var commands = (IPlaybackCommands)vm;
++                if (action == "toggle") { commands.TogglePlayPause(); return new Reply("ok"); }
++                if (action == "skip") { skip = commands.PlayNextAsync(); return new Reply("ok"); }
++                if (action != "next" || song == null) return new Reply("invalid");
++
++                return _insert.Next(vm._engine.Queue, State(), expected, song.AlbumAudioId,
++                    () => vm._queueManager.TryFindExistingEntry(song) ?? vm._queueManager.GetOrCreateEntry(song),
++                    vm._engine.AddEntryToNext, ct);
++            });
++            if (skip != null) await skip.ConfigureAwait(false);
++            return reply;
++        }
++    }
++}

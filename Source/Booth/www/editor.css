@@ -1,0 +1,115 @@
+/* One preview stage, a scrollable inspector and an always-visible Apply bar. */
+#obs{width:min(960px,96vw);height:min(630px,94vh);max-height:96vh;max-width:98vw;padding:0;overflow:hidden}
+#obs[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#obs :focus-visible{outline:3px solid #319688;outline-offset:2px}
+.widgetHead,.wActions{padding:13px 22px}
+.widgetHead{border-bottom:1px solid var(--line)}
+.widgetHead h2 span{color:var(--soft);font-size:14px;font-weight:500;border-left:1px solid #cfdce0;padding-left:13px;margin-left:4px}
+#widgetScope{font-size:13px;color:var(--soft);margin-left:auto}
+#wClose{padding:9px}
+#obs .widgetBody section{border-radius:0;border:0}
+#obs .widgetBody .wSettings{border-left:1px solid var(--line)}
+#obs #wControls section{overflow:visible}
+.widgetBody{display:grid;grid-template-columns:minmax(0,1fr) minmax(345px,39%);min-height:0}
+.wStudio,.wSettings{min-width:0;display:grid;min-height:0;gap:13px}
+.wStudio{padding:19px 22px;grid-template-rows:auto minmax(90px,1fr) auto auto auto;background:#f4f7f8;overflow:auto}
+.wSettings{grid-template-rows:auto minmax(0,1fr);padding:19px 0 0}
+.wSegments{display:flex;gap:2px;padding:3px;background:#e2eaed;border-radius:10px}
+.wSegments button,#wMat,.wReadout button,.wActions button:not(.primary){font-size:13px}
+.wSegments button{padding:6px 12px;color:#4d6270;border-radius:8px}
+.wSegments button[aria-pressed=true]{background:#fff;color:var(--teal);font-weight:600;box-shadow:0 1px 3px #233f5426}
+.wTabs{margin:0 22px;background:#edf2f3}
+.wTabs button{flex:1 1 auto;padding-inline:6px}
+#wControls .wSizing,#wControls .wNoteHead,.wInsert,.wNoteTools{display:flex;align-items:center;gap:8px;font-size:13px}
+#wControls .wSizing,#wControls .wNoteHead{justify-content:space-between;margin:4px 0 11px}
+#wControls .wSizing label{display:flex;align-items:center;gap:7px;cursor:pointer;margin:0}
+#wControls .wSizing input{margin:0;padding:0;width:16px;height:16px;accent-color:var(--teal)}
+#wCapacity{color:var(--teal);font-size:12px}#wCapacity.tight{color:#97521c}
+#wControls .wNoteHead label{font-weight:600;margin:0}
+#wLength{font-variant-numeric:tabular-nums;color:var(--soft)}
+#wHint{display:block;resize:vertical;width:100%;min-height:85px;max-height:175px;padding:10px 12px;
+ color:var(--ink);font:400 14px/1.6 "Microsoft YaHei UI",sans-serif;border-radius:9px;border:1px solid #bfced6;overflow-wrap:anywhere}
+#wHint:disabled{background:#edf2f3}
+#wEnableHint{margin-top:9px;font-size:13px}
+.wInsert{margin-top:15px;color:var(--soft);flex-wrap:wrap}
+.wInsert button,.wNoteTools button{padding:6px 10px;font-size:13px;color:var(--teal)}
+.wInsert button{background:#e9f5f3;border-radius:7px}.wInsert button:hover{background:#d5efeb}
+.wNoteTools{margin:10px 0 14px;padding-bottom:10px;border-bottom:1px solid var(--line);justify-content:space-between}
+.wNoteTools button{padding-inline:0}.wNoteTools button:last-child{color:#52687a}
+#obs #wControls small{line-height:1.55;margin-top:7px}
+#obs #wControls #notePage{padding-top:2px}
+#wMat{padding:6px 5px;color:#425969}
+#wMat i{width:14px;height:14px;border-radius:50%;background:linear-gradient(90deg,#fff 50%,#5b7383 50%);border:1px solid #607687}
+#widgetStage{border-radius:12px;background:#d9e1e5;position:relative;overflow:hidden;min-width:0}
+#previewScreen{--mat:#d3dfe3;--tile:#e3ebed;position:absolute;overflow:hidden;top:50%;left:50%;transform-origin:center;border-radius:6px;
+ background:repeating-conic-gradient(var(--mat) 0 25%,var(--tile) 0 50%) 0 0/24px 24px;box-shadow:inset 0 0 0 1px #172f4112}
+#widgetStage.night #previewScreen{--mat:#233343;--tile:#2c4051}
+#widgetView{position:absolute;inset:0}
+#wFrame{position:absolute;transform-origin:top left;cursor:grab;user-select:none;touch-action:none;outline:var(--hair) solid #009e91}
+#wFrame:focus-visible{outline-color:#0069bf}
+#wFrame.moving{cursor:grabbing}
+#wFrame .grip{display:grid;place-items:center;position:absolute;width:var(--hit);height:var(--hit);transform:translate(-50%,-50%)}
+#wFrame .grip::after{content:"";display:block;width:var(--dot);height:var(--dot);border:var(--stroke) solid #06867a;background:white;border-radius:25%;box-sizing:border-box}
+#wFrame .grip:hover::after{background:#8df1d6}
+#wXY{color:#516a7c;font-variant-numeric:tabular-nums;font-size:12px}
+@media(max-width:900px){#wXY{display:none}}
+#obs #wCenter{padding:4px 8px}
+.previewTools{display:flex;gap:5px;align-items:center}
+#obs #canvasSize{width:auto;min-width:0;height:32px;padding:3px 6px;border:1px solid #ccd9df;border-radius:8px;background:white;color:#344c5e;font:600 12px "Segoe UI","Microsoft YaHei UI"}
+#obs #wMat{padding:7px}
+#obs .wPreset{margin:0 0 10px}
+#obs .wPreset button{padding:6px 10px;font-size:13px}
+@media(max-width:850px){.wStudio>.bar:first-child{gap:3px}#obs .wStudio .wSegments button{padding-inline:5px}.previewTools{gap:1px}#obs #canvasSize{padding-inline:2px}}
+#wHidden{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--ink);color:white;padding:6px 12px;border-radius:6px;text-align:center;width:max-content;max-width:92%;font-size:13px}
+.wReadout{font-size:13px;color:#4a606f}
+.wReadout b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wReadout button{padding:5px 3px;color:var(--teal);gap:4px}.wReadout .ic{width:15px;height:15px}
+.wLink{display:flex;gap:8px}
+.wLink #copy{flex-shrink:0;padding-inline:12px}
+.wStudio .wSegments button{padding-inline:10px}
+#link{background:white;color:#304e62;padding:9px 11px;min-width:60px;font-size:13px}
+#obs #wHelp{margin:0;color:#506677;align-self:start;line-height:1.5}
+#wControls{overflow:auto;padding:1px 22px 18px;scrollbar-width:thin}
+.wLabel,.wCheck,.wSelect,.wText,.wRange{font-size:13px;font-weight:600}
+#wThemes,.wColors{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#wThemes{margin:9px 0 12px}
+#wThemes button{height:48px;display:flex;gap:6px;align-items:center;justify-content:center;font-size:13px;
+ padding:0 2px;border-radius:9px;border:1px solid #60768738}
+#wThemes button[aria-pressed=true]{outline:2px solid var(--teal);outline-offset:2px}
+#obs #wThemes button:focus-visible{outline:3px solid #299384;outline-offset:3px}
+#wThemes button:hover{filter:brightness(1.07)}
+#wThemes i{width:6px;height:13px;border-radius:2px;background:var(--palette)}
+.wColors{gap:4px}
+.wColors label{display:flex;align-items:center;gap:6px;color:#496273;padding:4px 0;cursor:pointer;font-weight:500}
+.wColors input{width:28px;height:26px;border-radius:7px;padding:2px;margin:0;cursor:pointer}
+.wColors input::-webkit-color-swatch-wrapper{padding:0}.wColors input::-webkit-color-swatch{border:0;border-radius:4px}
+.wSelect,.wRange,.wCheck{display:flex;gap:10px;align-items:center}
+.wSelect{margin:10px 0 6px;justify-content:space-between}
+.wSelect select{font:inherit;color:var(--ink);border:1px solid #cbdadd;border-radius:8px;padding:7px 9px;background:white;min-width:62%;font-weight:400}
+.wRange{min-height:41px;display:grid;grid-template-columns:83px minmax(0,1fr) 54px}
+#obs .wRange input{margin:0;padding:0;accent-color:var(--teal);height:23px;cursor:pointer}
+.wRange output{text-align:right;color:var(--teal);font-variant-numeric:tabular-nums;font-weight:600}
+.wCheck{cursor:pointer;min-height:36px;margin-top:6px}
+#obs .wCheck input{width:17px;height:17px;margin:0;accent-color:var(--teal)}
+.wCheck span{color:var(--soft);font-size:12px;font-weight:400}
+#wControls .toggles{margin:5px 0 10px;gap:6px}
+#wControls .toggles label{padding:8px 10px;font-size:13px;font-weight:500}
+.wText{margin-top:9px}
+#obs .wText input{padding:8px 11px;font-size:13px}
+#obs .wText input:disabled{background:var(--paper);cursor:default}
+.wActions{border-top:1px solid var(--line)}
+#wReset{color:#416274}
+#wStatus{flex:1;color:var(--teal);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+#wStatus.error{color:#a13524}
+@media(max-width:835px),(max-height:600px){
+ .wStudio{padding:13px 14px;gap:8px}.wSettings{padding-top:13px;gap:8px}.wTabs{margin:0 15px}#wControls{padding-inline:15px}
+ .widgetBody{grid-template-columns:minmax(0,1fr) minmax(308px,42%)}.widgetHead,.wActions{padding:8px 13px}
+ .wActions button.primary{padding:9px 12px}.wReadout,#wStatus,.wReadout button{font-size:12px}
+ .wRange{min-height:36px}#wThemes button{height:40px}#wControls .toggles label{padding:8px;font-size:12px}
+ .wStudio .wSegments button{font-size:12px;padding-inline:7px}
+ .wColors label{font-size:12px;gap:3px}#widgetView{inset:0}
+}
+@media(max-width:640px){
+ .widgetBody{display:block;overflow:auto}.wStudio{height:365px}#obs .widgetBody .wSettings{border:0;display:block}.wTabs{margin-bottom:15px}
+ .wActions{gap:4px;padding:8px}.wActions button:not(.primary){padding:8px}
+}

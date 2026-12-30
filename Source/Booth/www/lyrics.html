@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KA 点歌姬 · 滚动歌词</title>
+<style>
+*{box-sizing:border-box}body{margin:0;overflow:hidden;background:transparent;color:#fff;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;text-shadow:0 2px 6px #061827,0 0 2px #142633;text-align:center}
+main{height:100vh;display:grid;grid-template-rows:1fr 1.35fr 1fr;align-items:center;padding:4px 9px}
+p,b{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}p{font-size:min(13vh,3.1vw);opacity:.83}b{font-size:min(18vh,4.5vw);color:#99ffe1}
+.dual{white-space:pre-line;line-height:1.14;font-size:min(9vh,3.7vw)}
+p.dual{font-size:min(8vh,3vw)}
+</style></head><body><main><p></p><b></b><p></p></main>
+<script>
+const wrap=document.querySelector('main');let last='',ok=0;
+function render(l){
+ const id=JSON.stringify(l);if(id===last)return;last=id;
+ let i=0;
+ for(const val of [l?.previous,l?.current,l?.next]){
+   const node=wrap.children[i++];node.classList.toggle('dual',!!val?.includes(' ／ '));node.textContent=(val||'').replace(' ／ ','\n');node.style.fontSize='';
+   if(node.scrollWidth>node.clientWidth)node.style.fontSize=Math.max(11,parseFloat(getComputedStyle(node).fontSize)*node.clientWidth/node.scrollWidth)+'px';
+ }
+ if(l&&!matchMedia('(prefers-reduced-motion: reduce)').matches)
+  wrap.animate([{transform:'translateY(18%)',opacity:.38},{transform:'translateY(0)',opacity:1}],{duration:320,easing:'ease-out'});
+}
+async function poll(){
+ try{const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(2500)});if(!res.ok)throw Error();
+ render((await res.json()).lyric??null);ok=Date.now();}
+ catch{if(Date.now()-ok>3500)render(null);}
+ setTimeout(poll,400);
+}
+poll();
+</script></body></html>

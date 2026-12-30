@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <StartupObject>BridgeTests</StartupObject>
+    <DefineConstants>BRIDGE_TEST</DefineConstants>
+    <BridgePath>$(KA_TEST_SOURCE)\src\Libraries\KaMusic.AvaloniaCore\Bridge</BridgePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50"/>
+    <Compile Include="../Source/Booth/*.cs"/>
+    <Compile Include="$(BridgePath)\BridgeHost.cs;$(BridgePath)\BridgeInsert.cs"/>
+    <Reference Include="KaMusic.Core" HintPath="$(KA_TEST_OUT)\KA\KaMusic.Core.dll"/>
+    <Reference Include="KuGou.Net" HintPath="$(KA_TEST_OUT)\KA\KuGou.Net.dll"/>
+  </ItemGroup>
+</Project>
